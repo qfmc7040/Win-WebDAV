@@ -1,16 +1,8 @@
-# WinWebDAV v2
+# WinWebDAV
 
-**WinWebDAV 0.2.0** 是一个用 Rust 编写的 Windows 桌面工具：在应用进程内通过官方 **WinFsp 2.2** 把 WebDAV 地址呈现为本地磁盘盘符（默认），也可以显式选择 **Windows WebClient 兼容模式**。它提供原生 Win32 中文界面、独立 CLI、托盘与关闭策略、登录自启与受控自动重挂、真实配额展示，以及随附官方 WinFsp 安装器的安装程序。
+**WinWebDAV** 是一个用 Rust 编写的 Windows 桌面工具：在应用进程内通过官方 **WinFsp 2.2** 把 WebDAV 地址呈现为本地磁盘盘符（默认），也可以显式选择 **Windows WebClient 兼容模式**。它提供原生 Win32 中文界面、独立 CLI、托盘与关闭策略、登录自启与受控自动重挂、真实配额展示，以及随附官方 WinFsp 安装器的安装程序。
 
 > 本文档描述 **v2（0.2.0）**。v1（0.1.0）的冻结历史文档仍保留在 [docs/](docs/)；两者冲突处以 v2 的 [ADR-0003](docs/adr-0003-winfsp-v2.md)、[requirements-v2.md](docs/requirements-v2.md) 和 [verification-v2.md](docs/verification-v2.md) 为准。v1 文档不再代表当前行为。
-
-## 发布状态与阅读提示（请先读）
-
-- **当前最终冻结交付物（2026-12-27 14:48 重打包）**：[WinWebDAV.exe](dist/WinWebDAV.exe) <code>a2704bd7…</code>（3,103,232 B，四页主题原生 Win32 GUI）、[winwebdav-cli.exe](dist/winwebdav-cli.exe) <code>f064eea7…</code>（2,791,424 B）、[WinWebDAV-Setup.exe](dist/WinWebDAV-Setup.exe) <code>baf4d56a…</code>（4,605,077 B，Inno Setup 7.2.0-preview-1 重编）；完整哈希见[第 3 节](#3-交付产物与冻结哈希)。代码与文档版本为 **0.2.0**。**旧冻结物 GUI <code>f914478f…</code> / CLI <code>d33a1743…</code> / Setup <code>2876a993…</code> 与旧 README <code>811fb71c…</code> 仅作为历史记录归档**，不再交付；旧报告 §1–§15 的 AC 判定/计数绑定旧物，不直接作为本次最终发行物结论。
-- **最终验证状态：不是“全部通过”，t9-S4/t11 尚待完成**。[docs/verification-v2.md](docs/verification-v2.md) 现含原 t9 报告快照（§1–§12）、补充复查 t9-S1/S2（§13–§14，绑定旧 f914/d33/2876 + README 811f）与阶段性记录 t9-S3（§15，明确不构成最终绑定）。**对最终三件新哈希（a270…/f064…/baf4…）及本版 README 的 verifier 最终只读复核 t9-S4 尚未落盘；最终发布/AC 结论由 t11 独立评审判定。** 已完成的候选/实现证据：最终源码树门禁 fmt/clippy 通过、cargo test **246 passed / 0 failed**；verifier 对 CLI 候选 <code>f064…</code> 独立复核许可/PE/status **49/49 PASS**、独立回环 WinFsp E2E **73/73 PASS**、WebClient 回退 **17 PASS / 1 BLOCKED**；platform-dev 对 GUI <code>a270…</code> 实际运行四套探针（visibility **93 checks PASS**、license 探针 PASS、tray **8/8**、autostart **6/6**），生成四页截图；最终 Setup 由 release-dev 两次构建同哈希并运行非管理员沙箱回归（团队证据）。这些是候选/实现阶段与团队证据，**不等于 verifier 已对最终发行物完成独立绑定或全部通过**。仍有未验证项：最终 CLI <code>f064…</code> 未重跑真实授权 123pan（真实服务证据仅为此前团队用旧 CLI <code>d33…</code> 的运行）；真实 HKCU Run 写入未独立实测；WebClient 经盘符读内容仍 BLOCKED；正式管理员安装/真实 msiexec 未验证；GUI 挂载页快捷切换/打开所选的真实成功路径与关于页链接实际点击未独立实测；真实 5C WinFsp 成功重挂未端到端验证等（详见 §13）。
-- **许可证不是“全部 MIT”，且发布合规风险仍在**：WinWebDAV **自身源码**采用 MIT；**发行的二进制还包含/静态链接 LGPL-3.0-only 组件 `winfsp` 与 `winfsp-sys`**；随附独立第三方 WinFsp 为 **GPLv3 + FLOSS 例外**。最终 GUI/CLI 已补全可见声明并统一措辞；但 **BLK-01（LGPL 对应源码/重链接材料尚未实际公开交付）与 BLK-03（未签名、正式管理员安装未验收）仍未解除**；BLK-02 的界面/文档措辞整改已落地，是否关闭由 t11 复核。详见[第 15 节](#15-许可与第三方声明)。
-- **发行物未做 Authenticode 代码签名**：Windows 可能提示“未知发布者”。请以本 README 与验证报告中的 SHA-256 核对产物，不要绕过 UAC/SmartScreen。官方 WinFsp MSI 保留其官方签名与原始字节。
-- README 中的账号、口令、地址、盘符与文件名示例均为占位符或合成测试数据；仓库不包含任何真实服务凭据。
 
 ## 目录
 
@@ -884,7 +876,13 @@ python -X utf8 crates/winwebdav-app/tools/gui_autostart_probe.py --exe dist/WinW
 - v2 对 v1 的增量/取代仅在 [ADR-0003 §2.2](docs/adr-0003-winfsp-v2.md) 与 [requirements-v2](docs/requirements-v2.md) 声明：默认 WinFsp、官方 MSI 随附安装、真实容量 2A、托盘/关闭/自启/5C、安装/升级/卸载与许可；v1 的公共 API（旧方法/旧错误码/旧 config/mounts）继续兼容并由旧回归测试保护。原 v1 README 已被本 v2 README 取代；v1 历史行为/数字请以冻结的 v1 文档与 [verification.md](docs/verification.md) 为准，不用于描述 0.2.0。
 - 最终 v2 交付版本 **0.2.0**，最终哈希与当前验证状态见文首及第 3、13、16 节。旧 f914/d33/2876/README811f 的 t9 原报告与 S1/S2 已完成历史归档；最终 a270/f064/baf4 与新 README 的 verifier 只读复核 t9-S4 待追加，t11 整改后复审待完成。若文档与最终实现/验证报告有出入，以冻结产物、最终验证报告/补充和 t11 独立评审结论为准，并请报告维护者修订文档。
 
+## 发布状态与阅读提示
 
+- **当前最终冻结交付物（2026-12-27 14:48 重打包）**：[WinWebDAV.exe](dist/WinWebDAV.exe) <code>a2704bd7…</code>（3,103,232 B，四页主题原生 Win32 GUI）、[winwebdav-cli.exe](dist/winwebdav-cli.exe) <code>f064eea7…</code>（2,791,424 B）、[WinWebDAV-Setup.exe](dist/WinWebDAV-Setup.exe) <code>baf4d56a…</code>（4,605,077 B，Inno Setup 7.2.0-preview-1 重编）；完整哈希见[第 3 节](#3-交付产物与冻结哈希)。代码与文档版本为 **0.2.0**。**旧冻结物 GUI <code>f914478f…</code> / CLI <code>d33a1743…</code> / Setup <code>2876a993…</code> 与旧 README <code>811fb71c…</code> 仅作为历史记录归档**，不再交付；旧报告 §1–§15 的 AC 判定/计数绑定旧物，不直接作为本次最终发行物结论。
+- **最终验证状态：不是“全部通过”，t9-S4/t11 尚待完成**。[docs/verification-v2.md](docs/verification-v2.md) 现含原 t9 报告快照（§1–§12）、补充复查 t9-S1/S2（§13–§14，绑定旧 f914/d33/2876 + README 811f）与阶段性记录 t9-S3（§15，明确不构成最终绑定）。**对最终三件新哈希（a270…/f064…/baf4…）及本版 README 的 verifier 最终只读复核 t9-S4 尚未落盘；最终发布/AC 结论由 t11 独立评审判定。** 已完成的候选/实现证据：最终源码树门禁 fmt/clippy 通过、cargo test **246 passed / 0 failed**；verifier 对 CLI 候选 <code>f064…</code> 独立复核许可/PE/status **49/49 PASS**、独立回环 WinFsp E2E **73/73 PASS**、WebClient 回退 **17 PASS / 1 BLOCKED**；platform-dev 对 GUI <code>a270…</code> 实际运行四套探针（visibility **93 checks PASS**、license 探针 PASS、tray **8/8**、autostart **6/6**），生成四页截图；最终 Setup 由 release-dev 两次构建同哈希并运行非管理员沙箱回归（团队证据）。这些是候选/实现阶段与团队证据，**不等于 verifier 已对最终发行物完成独立绑定或全部通过**。仍有未验证项：最终 CLI <code>f064…</code> 未重跑真实授权 123pan（真实服务证据仅为此前团队用旧 CLI <code>d33…</code> 的运行）；真实 HKCU Run 写入未独立实测；WebClient 经盘符读内容仍 BLOCKED；正式管理员安装/真实 msiexec 未验证；GUI 挂载页快捷切换/打开所选的真实成功路径与关于页链接实际点击未独立实测；真实 5C WinFsp 成功重挂未端到端验证等（详见 §13）。
+- **许可证不是“全部 MIT”，且发布合规风险仍在**：WinWebDAV **自身源码**采用 MIT；**发行的二进制还包含/静态链接 LGPL-3.0-only 组件 `winfsp` 与 `winfsp-sys`**；随附独立第三方 WinFsp 为 **GPLv3 + FLOSS 例外**。最终 GUI/CLI 已补全可见声明并统一措辞；但 **BLK-01（LGPL 对应源码/重链接材料尚未实际公开交付）与 BLK-03（未签名、正式管理员安装未验收）仍未解除**；BLK-02 的界面/文档措辞整改已落地，是否关闭由 t11 复核。详见[第 15 节](#15-许可与第三方声明)。
+- **发行物未做 Authenticode 代码签名**：Windows 可能提示“未知发布者”。请以本 README 与验证报告中的 SHA-256 核对产物，不要绕过 UAC/SmartScreen。官方 WinFsp MSI 保留其官方签名与原始字节。
+- README 中的账号、口令、地址、盘符与文件名示例均为占位符或合成测试数据；仓库不包含任何真实服务凭据。
 
 
 
