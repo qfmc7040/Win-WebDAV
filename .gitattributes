@@ -1,0 +1,4 @@
+# Installer payloads are SHA-256 locked against byte-exact files; disable any EOL conversion on checkout.
+/LICENSE -text
+/vendor/winfsp/LICENSE.txt -text
+/installer/assets/** -text
