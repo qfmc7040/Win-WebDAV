@@ -159,6 +159,7 @@ cargo build --workspace --release --locked --offline
 ~~~
 
 - [scripts/build.ps1](scripts/build.ps1) 构建 release GUI/CLI 并复制到 <code>dist\</code>；[scripts/build-installer.ps1](scripts/build-installer.ps1) 在校验载荷锁后调用 Inno Setup 7 的 <code>ISCC.exe</code> 生成安装包。注意这些脚本会覆盖对应构建输出，不要用新构建物覆盖需要保留的冻结发行物。
+- 推送到 <code>main</code> 的 Auto Release 工作流会运行工作区测试、构建 GUI/CLI，并临时安装固定版本（<code>7.2.0-preview-1</code>）且校验 SHA-256 的官方 x64 Inno Setup，以 <code>-PrereleaseSnapshot</code> 模式把本次提交的 exe 打包成未签名的 <code>WinWebDAV-Setup.exe</code>。该安装器与便携包一起上传到对应提交的预发布和 Actions artifact，不替换正式 <code>v0.2.0</code> Release，也不写回本地冻结的 <code>dist/</code>；本地正式安装器仍按上一条流程构建。
 - 仅验证应用单元测试可运行 <code>cargo test -p winwebdav-app</code>。其中包含多语言键/占位符完整性、<code>ui.json</code> 语言校验、中文与 English 状态/容量文本、原生托盘菜单结构与语言勾选等回归测试。
 - 本地 GUI 探针位于 [tests/e2e](tests/e2e/README.md)；契约、需求与 ADR 位于 [docs](docs/requirements-v2.md)。
 

@@ -10,8 +10,13 @@
 #define WinFspMsiName "winfsp-2.2.26323.msi"
 #define WinFspMsiSize 2220032
 #define WinFspMsiSha256 "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19"
+; 默认值是 v0.2.0 冻结产物的哈希；构建脚本会用 --define 传入实际校验或采集到的哈希，CI 预发布即本次构建的 exe。
+#ifndef AppExeSha256
 #define AppExeSha256 "7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758"
+#endif
+#ifndef CliExeSha256
 #define CliExeSha256 "fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3"
+#endif
 
 [Setup]
 AppId={{{#MyAppId}}
@@ -478,13 +483,13 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
-    WriteLog('POST-INSTALL verifying every installed payload against frozen SHA-256 values...');
+    WriteLog('POST-INSTALL verifying every installed payload against embedded expected SHA-256 values...');
     if not VerifyInstalledPayload then
     begin
       WriteLog('ERROR: post-install payload verification failed.');
       RaiseException('WinWebDAV 安装后哈希校验失败；安装未成功，请查看日志 ' + GLogPath);
     end;
-    WriteLog('INSTALL FILES VERIFIED: all payloads match frozen SHA-256 values.');
+    WriteLog('INSTALL FILES VERIFIED: all payloads match embedded expected SHA-256 values.');
     WriteLog('AUTOSTART: installer never writes HKCU\...\Run\WinWebDAV.');
 #ifdef SANDBOX_TEST
     RunVal := '';

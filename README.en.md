@@ -159,6 +159,7 @@ cargo build --workspace --release --locked --offline
 ~~~
 
 - [scripts/build.ps1](scripts/build.ps1) builds release GUI/CLI binaries and copies them to <code>dist\</code>. [scripts/build-installer.ps1](scripts/build-installer.ps1) validates the payload lock and invokes Inno Setup 7's <code>ISCC.exe</code>. These scripts overwrite their outputs; do not replace frozen release artifacts you need to keep.
+- Pushing to <code>main</code> runs the Auto Release workflow: it tests the workspace, builds the GUI/CLI, temporarily installs the official x64 Inno Setup pinned to <code>7.2.0-preview-1</code> with SHA-256 verification, and packages the executables from that commit as an unsigned <code>WinWebDAV-Setup.exe</code> via <code>-PrereleaseSnapshot</code>. The installer is uploaded together with the portable bundle to that commit's prerelease and Actions artifact; it does not replace the stable <code>v0.2.0</code> Release or write back to the frozen local <code>dist/</code>. The formal local installer is still built with the flow above.
 - To run only the app unit tests, use <code>cargo test -p winwebdav-app</code>. They cover translation key/placeholder integrity, <code>ui.json</code> language validation, Chinese and English status/capacity text, native tray menu structure, and language check marks.
 - Local GUI probes live in [tests/e2e](tests/e2e/README.md); requirements, contracts, and ADRs are under [docs](docs/requirements-v2.md).
 

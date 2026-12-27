@@ -1,14 +1,15 @@
 # 每次向 main 推送会改变构建产物的提交时：
 #   1. 运行工作区测试，构建 Windows x64 GUI + CLI；
-#   2. 打包便携 ZIP、单独 exe 与 SHA256SUMS.txt，并上传为 Actions artifact；
-#   3. 从 Git 提交历史生成中文更新日志；
-#   4. 创建（或刷新同一提交的）预发布 GitHub Release 并上传资产。
+#   2. 用固定版本与校验和的官方 Inno Setup 编译预发布安装器（打包本次构建的 GUI/CLI）；
+#   3. 打包便携 ZIP、单独 exe、WinWebDAV-Setup.exe 与 SHA256SUMS.txt，并上传为 Actions artifact；
+#   4. 从 Git 提交历史生成中文更新日志；
+#   5. 创建（或刷新同一提交的）预发布 GitHub Release 并上传资产。
 #
 # 仅修改 Markdown 文档、docs/、design/ 或 LICENSE 的提交不会触发。
 # 版本号来自 Cargo.toml 的 workspace.package.version（当前 0.2.0），不自动改源码版本；
 # 每次构建使用唯一预发布标签 v<version>-build.<7位提交SHA>，不覆盖人工维护的稳定 Release。
-# 现有正式安装器脚本冻结了 0.2.0 发布二进制的哈希且依赖本机 Inno Setup 7；本工作流只产出
-# 未签名的便携构建快照，不生成或替换 WinWebDAV-Setup.exe。
+# 正式冻结安装器仍由 scripts/build-installer.ps1 在本地按 payload-lock 构建；CI 使用其
+# -PrereleaseSnapshot 模式打包本次提交的未签名预发布安装器，不覆盖 dist 冻结发行物。
 name: Auto Release on Commit
 
 on:
@@ -32,6 +33,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  INNO_SETUP_VERSION: '7.2.0-preview-1'
+  INNO_SETUP_URL: 'https://github.com/jrsoftware/issrc/releases/download/is-7_2_0_0/innosetup-7.2.0-preview-1-x64.exe'
+  INNO_SETUP_SHA256: '41b5b3d89c5e03a35edcf5a576e5e7813ac63a584bf6ce4c34b0263972b6bdaa'
 
 jobs:
   build-and-release:
@@ -115,7 +119,51 @@ jobs:
             Write-Host ("built {0} ({1} bytes)" -f $name, $info.Length)
           }
 
-      - name: Package portable bundle and checksums
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-installer.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri $env:INNO_SETUP_URL -OutFile $installer -MaximumRedirection 5 -UseBasicParsing
+          $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:INNO_SETUP_SHA256.ToLowerInvariant()) { throw "Inno Setup installer SHA-256 mismatch: $actual" }
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/SP-', ('/DIR="' + $installDir + '"'))
+          $proc = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Inno Setup installer failed with exit code $($proc.ExitCode)" }
+          $iscc = Join-Path $installDir 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw "ISCC.exe missing after Inno Setup installation: $iscc" }
+          $versionOutput = & $iscc --version
+          $versionExit = $LASTEXITCODE
+          $version = (($versionOutput | Select-Object -First 1) -as [string]).Trim()
+          if ($versionExit -ne 0 -or $version -ne $env:INNO_SETUP_VERSION) { throw "unexpected Inno Setup compiler version: '$version' (exit $versionExit, expected $env:INNO_SETUP_VERSION)" }
+          Write-Host "ISCC: $iscc (version $version, sha256 $((Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant()))"
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build Inno Setup installer from this commit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:ISCC_PATH) { throw 'ISCC_PATH is not set' }
+          # runner 为一次性检出：把本次 release 构建的 exe 放入 dist 供 ISS 打包；后续预发布模式不会回写 dist。
+          $dist = Join-Path $PWD 'dist'
+          if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
+          New-Item -ItemType Directory -Path $dist | Out-Null
+          foreach ($name in @('WinWebDAV.exe', 'winwebdav-cli.exe')) {
+            $src = Join-Path $PWD "target\release\$name"
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "missing freshly built executable: $src" }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $dist $name)
+          }
+          $outDir = Join-Path $PWD 'target\ci-installer-out'
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -PrereleaseSnapshot -OutputDir $outDir -IsccPath $env:ISCC_PATH
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed ($LASTEXITCODE)" }
+          $setup = Join-Path $outDir 'WinWebDAV-Setup.exe'
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "missing installer artifact: $setup" }
+          $info = Get-Item -LiteralPath $setup
+          Write-Host ("built WinWebDAV-Setup.exe ({0} bytes, sha256 {1})" -f $info.Length, (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant())
+
+      - name: Package portable bundle, installer and checksums
         id: package
         shell: pwsh
         env:
@@ -154,6 +202,9 @@ jobs:
           Compress-Archive -LiteralPath $bundle -DestinationPath $zipPath -CompressionLevel Optimal
           Copy-Item -LiteralPath (Join-Path $PWD 'target\release\WinWebDAV.exe') -Destination (Join-Path $assetsDir 'WinWebDAV.exe')
           Copy-Item -LiteralPath (Join-Path $PWD 'target\release\winwebdav-cli.exe') -Destination (Join-Path $assetsDir 'winwebdav-cli.exe')
+          $setup = Join-Path $PWD 'target\ci-installer-out\WinWebDAV-Setup.exe'
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "missing installer artifact: $setup" }
+          Copy-Item -LiteralPath $setup -Destination (Join-Path $assetsDir 'WinWebDAV-Setup.exe')
 
           $hashLines = New-Object System.Collections.Generic.List[string]
           foreach ($file in (Get-ChildItem -LiteralPath $assetsDir -File | Sort-Object Name)) {
@@ -189,9 +240,10 @@ jobs:
 
           - __ZIP__：Windows x64 便携包，含 GUI、CLI、README、LICENSE、第三方声明与许可文本。
           - WinWebDAV.exe、winwebdav-cli.exe：同一提交的单独可执行文件，未做 Authenticode 签名。
+          - WinWebDAV-Setup.exe：由本次提交构建的未签名 Inno Setup 预发布安装器，内嵌同一提交的 GUI/CLI、官方 WinFsp 2.2 MSI 与许可文档；安装仍需要正常 UAC 确认。
           - SHA256SUMS.txt：上述文件的 SHA-256 校验值。
 
-          > 这是由当前提交自动构建的预发布快照，不冒充经过正式安装/签名验收的稳定发行物；正式安装器不在此工作流中生成。
+          > 这是由当前提交自动构建的预发布快照，不冒充经过正式安装/签名验收的稳定发行物；安装器的实际安装/卸载结果仍以真实测试为准，正式冻结发行物不会被本工作流覆盖。
           '@
           $appendix = $appendix.Replace('__ZIP__', $env:ZIP_NAME).Replace("`r`n", "`n").TrimEnd() + "`n"
           $utf8 = New-Object System.Text.UTF8Encoding($false)
