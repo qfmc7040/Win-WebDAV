@@ -28,14 +28,14 @@ pub enum RemovalReason {
 }
 
 impl RemovalReason {
-    /// 面向用户的中文原因摘要（不含 URL/账号/密码）。
+    /// 面向用户的当前语言原因摘要（不含 URL/账号/密码）。
     pub fn description(self) -> &'static str {
-        match self {
-            Self::ProfileMissing => "配置已不存在",
-            Self::NoSavedPassword => "未保存密码，不会自动重挂",
-            Self::PlainHttp => "明文 HTTP 配置不会自动重挂，请手动连接并确认风险",
-            Self::NonHttps => "非 HTTPS 配置不会自动重挂",
-        }
+        crate::i18n::t(match self {
+            Self::ProfileMissing => "remount.reason.profile_missing",
+            Self::NoSavedPassword => "remount.reason.no_saved_password",
+            Self::PlainHttp => "remount.reason.plain_http",
+            Self::NonHttps => "remount.reason.non_https",
+        })
     }
 }
 
@@ -49,44 +49,46 @@ pub enum RemountFailure {
 }
 
 impl RemountFailure {
-    /// 稳定的中文原因摘要（不含配置 URL、用户名、密码或 DPAPI 数据）。
+    /// 稳定的当前语言原因摘要（不含配置 URL、用户名、密码或 DPAPI 数据）。
     pub fn summary(self) -> String {
-        match self {
-            Self::ProfileLookup(code) => {
-                format!("读取已保存配置失败：{}", error_code_summary(code))
-            }
-            Self::Mount(code) => format!("挂载失败：{}", error_code_summary(code)),
-        }
+        let (key, code) = match self {
+            Self::ProfileLookup(code) => ("remount.failure.profile_lookup", code),
+            Self::Mount(code) => ("remount.failure.mount", code),
+        };
+        crate::i18n::tf(key, &[("detail", &error_code_summary(code))])
     }
 }
 
-/// Win32/核心错误码的中文摘要（仅基于冻结的 ErrorCode）。
+/// Win32/核心错误码的当前语言摘要（仅基于冻结的 ErrorCode）。
 pub fn error_code_summary(code: ErrorCode) -> String {
-    let text = match code {
-        ErrorCode::InvalidUrl => "WebDAV 地址无效",
-        ErrorCode::UnsupportedScheme => "不支持的地址协议",
-        ErrorCode::InsecureHttpNotAllowed => "明文 HTTP 未获允许",
-        ErrorCode::InvalidDriveLetter => "盘符无效",
-        ErrorCode::InvalidCredentials => "用户名或密码无效",
-        ErrorCode::InvalidProfile => "配置无效",
-        ErrorCode::ProfileNotFound => "配置不存在",
-        ErrorCode::SavedPasswordUnavailable => "已保存的密码不可用，请重新输入并保存密码",
-        ErrorCode::CredentialProtectionFailed => "无法解密已保存的密码（DPAPI 失败）",
-        ErrorCode::DriveInUse => "目标盘符已被占用",
-        ErrorCode::NoFreeDriveLetter => "没有空闲盘符",
-        ErrorCode::WebClientUnavailable => "WebClient 服务不可用",
-        ErrorCode::AuthenticationFailed => "认证失败，请检查用户名或已保存的密码",
-        ErrorCode::NetworkError => "网络不可用或服务器无法连接",
-        ErrorCode::MountFailed => "系统挂载失败",
-        ErrorCode::NotManaged => "该映射不由本应用托管",
-        ErrorCode::NotConnected => "网络驱动器未连接",
-        ErrorCode::UnmountFailed => "卸载失败",
-        ErrorCode::ConfigCorrupt => "配置文件损坏",
-        ErrorCode::ConfigIo => "无法读写配置或凭据文件",
-        ErrorCode::Internal => "内部错误",
-        ErrorCode::WinFspUnavailable => "WinFsp 2.2 不可用（未安装或版本不符）",
+    let key = match code {
+        ErrorCode::InvalidUrl => "core.error.invalid_url",
+        ErrorCode::UnsupportedScheme => "core.error.unsupported_scheme",
+        ErrorCode::InsecureHttpNotAllowed => "core.error.insecure_http_not_allowed",
+        ErrorCode::InvalidDriveLetter => "core.error.invalid_drive_letter",
+        ErrorCode::InvalidCredentials => "core.error.invalid_credentials",
+        ErrorCode::InvalidProfile => "core.error.invalid_profile",
+        ErrorCode::ProfileNotFound => "core.error.profile_not_found",
+        ErrorCode::SavedPasswordUnavailable => "core.error.saved_password_unavailable",
+        ErrorCode::CredentialProtectionFailed => "core.error.credential_protection_failed",
+        ErrorCode::DriveInUse => "core.error.drive_in_use",
+        ErrorCode::NoFreeDriveLetter => "core.error.no_free_drive_letter",
+        ErrorCode::WebClientUnavailable => "core.error.webclient_unavailable",
+        ErrorCode::AuthenticationFailed => "core.error.authentication_failed",
+        ErrorCode::NetworkError => "core.error.network_error",
+        ErrorCode::MountFailed => "core.error.mount_failed",
+        ErrorCode::NotManaged => "core.error.not_managed",
+        ErrorCode::NotConnected => "core.error.not_connected",
+        ErrorCode::UnmountFailed => "core.error.unmount_failed",
+        ErrorCode::ConfigCorrupt => "core.error.config_corrupt",
+        ErrorCode::ConfigIo => "core.error.config_io",
+        ErrorCode::Internal => "core.error.internal",
+        ErrorCode::WinFspUnavailable => "core.error.winfs_unavailable",
     };
-    format!("{text}（{}）", code.as_str())
+    crate::i18n::tf(
+        "remount.error_code",
+        &[("summary", crate::i18n::t(key)), ("code", code.as_str())],
+    )
 }
 
 /// 单个 auto_remount 条目的自动阶段结果。
@@ -879,6 +881,7 @@ mod tests {
         let mut settings = UiSettings {
             close_action: crate::settings::CloseAction::MinimizeToTray,
             default_mount_mode: MountModeSetting::WebClient,
+            language: crate::i18n::DEFAULT_LOCALE.to_owned(),
             auto_remount: vec![],
         };
         assert!(apply_record_update(

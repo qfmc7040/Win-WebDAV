@@ -16,12 +16,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DispatchMessageW, GetMessageW, GetNextDlgTabItem,
-    GetSystemMetrics, IsDialogMessageW, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW,
-    RegisterClassExW, SendMessageW, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, BM_CLICK, CB_GETDROPPEDSTATE, GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION,
-    MB_ICONERROR, MB_OK, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_SHOW, WM_CLOSE,
-    WM_COMMAND, WM_KEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
-    WS_EX_CONTROLPARENT, WS_EX_NOACTIVATE, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    GetSystemMetrics, IsDialogMessageW, LoadCursorW, MessageBoxW, PostMessageW, RegisterClassExW,
+    SendMessageW, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW, TranslateMessage, BM_CLICK,
+    CB_GETDROPPEDSTATE, GWLP_USERDATA, IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SPI_GETWORKAREA, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WNDCLASSEXW,
+    WS_CAPTION, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_EX_NOACTIVATE,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use winwebdav_core::{APP_NAME, APP_VERSION};
 
@@ -59,13 +59,13 @@ fn register_window_class(
     hinstance: windows_sys::Win32::Foundation::HINSTANCE,
 ) -> Result<(), String> {
     let class_name = to_wide(WINDOW_CLASS);
-    // SAFETY: 系统资源加载函数使用预定义常量 ID，不需要释放。
-    let (icon, cursor) = unsafe {
-        (
-            LoadIconW(std::ptr::null_mut(), IDI_APPLICATION),
-            LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-        )
-    };
+    // 主窗口与小图标均来自本 exe 内嵌的品牌图标组；缺失时加载器退回系统共享图标。
+    let (icon, icon_small) = (
+        crate::icon::load_large_icon(),
+        crate::icon::load_small_icon(),
+    );
+    // SAFETY: 光标使用系统预定义共享资源 ID，不需要释放。
+    let cursor = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) };
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
         style: win::CLASS_STYLE_HREDRAW_VREDRAW,
@@ -78,7 +78,7 @@ fn register_window_class(
         hbrBackground: (COLOR_BTNFACE + 1) as usize as HBRUSH,
         lpszMenuName: std::ptr::null(),
         lpszClassName: class_name.as_ptr(),
-        hIconSm: icon,
+        hIconSm: icon_small,
     };
     // SAFETY: class 与 class_name 在调用期间存活；窗口过程为 extern "system" 且内部捕获 panic。
     let atom = unsafe { RegisterClassExW(&class) };

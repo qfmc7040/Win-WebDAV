@@ -1,7 +1,8 @@
 //! “关于”页的固定公开信息与许可说明（仅常量/编译期内嵌文本，不触网、不执行外部程序）。
 
+use crate::i18n;
 #[cfg(test)]
-use crate::license::{LICENSE_BRIEF_NOTE, WINFSP_COPYRIGHT_NOTICE, WINFSP_PROJECT_URL};
+use crate::license::{WINFSP_COPYRIGHT_NOTICE, WINFSP_PROJECT_URL};
 
 /// 项目仓库（固定 HTTPS，编译期常量）。
 pub const PROJECT_REPO_URL: &str = "https://github.com/qfmc7040/Win-webdav";
@@ -13,15 +14,19 @@ pub const WINFSP_RS_URL: &str = "https://github.com/SnowflakePowered/winfsp-rs";
 #[allow(dead_code)]
 pub const INNO_SETUP_URL: &str = "https://jrsoftware.org/isinfo.php";
 
-/// 项目仓库链接控件的完整可见文本。
+/// 项目仓库链接的简体中文兼容常量；运行时文案来自语言资源。
+#[allow(dead_code)]
 pub const PROJECT_REPO_LINK_TEXT: &str = "项目仓库：https://github.com/qfmc7040/Win-webdav";
-/// 作者链接控件的完整可见文本。
+/// 作者链接的简体中文兼容常量；运行时文案来自语言资源。
+#[allow(dead_code)]
 pub const AUTHOR_GITHUB_LINK_TEXT: &str = "作者 GitHub 主页：https://github.com/qfmc7040";
-/// winfsp-rs 上游链接控件的完整可见文本。
+/// winfsp-rs 上游链接的简体中文兼容常量；运行时文案来自语言资源。
+#[allow(dead_code)]
 pub const WINFSP_RS_LINK_TEXT: &str =
     "winfsp-rs 上游：https://github.com/SnowflakePowered/winfsp-rs";
 
-/// “关于”页结构化说明（正文可读；详情滚动区会附完整 THIRD-PARTY-NOTICES）。
+/// “关于”页结构化说明的简体中文兼容常量；运行时按当前语言从资源读取同文。
+#[allow(dead_code)]
 pub const ABOUT_STRUCTURED_TEXT: &str = r#"WinWebDAV v0.2.0 — 原生 Windows WebDAV 虚拟磁盘与连接工具
 原生 Win32 桌面应用：默认使用应用内 WinFsp 虚拟盘，也可由用户显式选择 WebClient 兼容模式回退；不自动切换模式。
 
@@ -52,10 +57,25 @@ Rust 依赖的许可清单、版本、上游链接与本地修改说明见随发
 pub const THIRD_PARTY_NOTICES: &str =
     include_str!("../../../installer/assets/THIRD-PARTY-NOTICES.txt");
 
-/// “关于”页只读滚动区的全文：结构化摘要 + 编译期内嵌通知全文。
+/// 关于页链接控件的当前语言文本。
+pub fn project_repo_link_text() -> &'static str {
+    i18n::t("about.link.repo")
+}
+
+pub fn author_github_link_text() -> &'static str {
+    i18n::t("about.link.author")
+}
+
+pub fn winfsp_rs_link_text() -> &'static str {
+    i18n::t("about.link.rs")
+}
+
+/// “关于”页只读滚动区的全文：当前语言的结构化摘要 + 编译期内嵌通知全文。
 pub fn about_detail_text() -> String {
     format!(
-        "{ABOUT_STRUCTURED_TEXT}\n\n════════ 第三方声明全文（THIRD-PARTY-NOTICES.txt）════════\n\n{THIRD_PARTY_NOTICES}"
+        "{}\n\n{}\n\n{THIRD_PARTY_NOTICES}",
+        i18n::t("about.structured"),
+        i18n::t("about.notices_header")
     )
 }
 
@@ -63,7 +83,11 @@ pub fn about_detail_text() -> String {
 #[cfg(test)]
 pub fn all_displayed_text() -> String {
     format!(
-        "{PROJECT_REPO_LINK_TEXT}\n{AUTHOR_GITHUB_LINK_TEXT}\n{WINFSP_RS_LINK_TEXT}\n{WINFSP_COPYRIGHT_NOTICE}\n{WINFSP_PROJECT_URL}\n{LICENSE_BRIEF_NOTE}\n{}",
+        "{}\n{}\n{}\n{WINFSP_COPYRIGHT_NOTICE}\n{WINFSP_PROJECT_URL}\n{}\n{}",
+        project_repo_link_text(),
+        author_github_link_text(),
+        winfsp_rs_link_text(),
+        i18n::t("license.brief_note"),
         about_detail_text()
     )
 }

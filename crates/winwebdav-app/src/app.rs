@@ -18,22 +18,23 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow,
+    DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow, IsZoomed,
     PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, BN_CLICKED, CBN_SELCHANGE, GWLP_USERDATA, IDCANCEL, IDOK,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION,
-    WM_RBUTTONUP,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_RBUTTONUP,
 };
 use winwebdav_core::{
     winfsp_availability, ConnectionProfile, CoreResult, DriveInfo, DrivePreference, MountMode,
-    ShutdownOutcome, UnmountOutcomeV2, WinFspAvailability, WinWebDavService,
+    ShutdownOutcome, UnmountOutcomeV2, WinFspAvailability, WinWebDavService, APP_VERSION,
 };
 
 use crate::about;
 use crate::autostart::{AutostartService, AutostartState, AutostartToggleOutcome, LaunchMode};
 use crate::close_policy::{AppliedClose, AskOutcome, CloseChoice, CloseDecision, ClosePolicy};
+use crate::i18n::{self, t, tf};
 use crate::jobs::{
     self, ConnectRequest, ConnectSuccess, JobMessage, JobQueue, JobResult, PersistOutcome,
     SaveRequest, SaveSuccess,
@@ -75,6 +76,7 @@ enum UiAction {
     ShowTrayMenu {
         lines: Vec<String>,
         ask_checked: bool,
+        autostart_checked: bool,
     },
     AskClose,
     MinimizeToTray,
@@ -148,6 +150,8 @@ impl AppState {
         launch_mode: LaunchMode,
     ) -> Self {
         let (store, loaded) = UiStore::from_env();
+        // ui.json 已校验 language 必为已注册语言；先选定当前线程语言，再生成启动提示等全部文案。
+        let _ = i18n::set_locale(&loaded.settings.language);
         let mut startup_notice = match &loaded.status {
             LoadStatus::Invalid(error) => Some(messages::format_settings_invalid(*error).text),
             LoadStatus::Unavailable => Some(messages::format_settings_unavailable().text),
@@ -207,24 +211,10 @@ impl AppState {
         self.apply_layout();
 
         let c = self.controls;
-        win::combo_reset(c.drive_combo);
-        let _ = win::combo_add(c.drive_combo, "自动选择空闲盘符");
-        for letter in b'D'..=b'Z' {
-            let item = format!("{}:", letter as char);
-            let _ = win::combo_add(c.drive_combo, &item);
-        }
-        win::combo_set_index(c.drive_combo, model::DRIVE_COMBO_AUTO_INDEX);
-
-        // v2 挂载方式：仅两种显式模式；初始选中 ui.json.default_mount_mode（缺失/非法回退 WinFsp）。
-        win::combo_reset(c.mode_combo);
-        for mode in MountMode::ALL {
-            let _ = win::combo_add(c.mode_combo, mode.display_name());
-        }
-        let initial_mode = match self.settings.default_mount_mode {
-            MountModeSetting::WinFsp => 0,
-            MountModeSetting::WebClient => 1,
-        };
-        win::combo_set_index(c.mode_combo, initial_mode);
+        // 三个下拉框均按当前语言构建；盘符/挂载方式保留当前选择，语言框勾选当前语言。
+        self.rebuild_drive_choices();
+        self.rebuild_mode_choices();
+        self.rebuild_language_combo();
 
         self.rebuild_profile_combo();
         self.set_remember(false);
@@ -241,7 +231,10 @@ impl AppState {
         self.update_page_chrome();
         self.update_password_cue();
         self.update_control_states();
-        self.set_status(StatusLevel::Info, "正在启动…");
+        // 控件在创建时使用线程默认语言；现在 ui.json.language 已生效，统一重译所有静态文字、
+        // 下拉选项、列标题与窗口标题，确保以 English 启动时首帧就是英文界面。
+        self.retranslate_ui();
+        self.set_status(StatusLevel::Info, t("app.status.starting"));
 
         // 无论普通启动还是托盘启动，进程启动即尝试添加托盘图标；失败不崩溃，稍后重试。
         let tip = tray::tooltip_text(self.drives.len());
@@ -250,19 +243,178 @@ impl AppState {
         let mut notices: Vec<String> = Vec::new();
         if self.launch_mode == LaunchMode::MinimizedToTray && !added {
             // 托盘不可用时不能留隐形进程：回退显示主窗口并如实说明。
-            notices.push(
-                "无法创建托盘图标，已改为显示主窗口；请检查系统通知区域设置后重试。".to_owned(),
-            );
+            notices.push(t("app.status.tray_failed_startup").to_owned());
         }
         if let Some(notice) = self.startup_notice.clone() {
             notices.push(notice);
         }
         if !notices.is_empty() {
             let joined = notices.join("\n");
-            self.set_status(StatusLevel::Warning, &format!("{joined}\n正在启动…"));
+            self.set_status(
+                StatusLevel::Warning,
+                &format!("{joined}\n{}", t("app.status.starting")),
+            );
             if added {
-                let _ = self.tray.show_balloon("WinWebDAV 设置提示", &joined, true);
+                let _ = self
+                    .tray
+                    .show_balloon(t("app.balloon.settings_title"), &joined, true);
             }
+        }
+    }
+
+    /// 按当前语言重建盘符下拉框，保留用户已选索引（索引语义固定：0=自动，1..=23=D..Z）。
+    fn rebuild_drive_choices(&self) {
+        let combo = self.controls.drive_combo;
+        let selected = win::combo_get_index(combo)
+            .unwrap_or(model::DRIVE_COMBO_AUTO_INDEX)
+            .clamp(model::DRIVE_COMBO_AUTO_INDEX, 23);
+        win::combo_reset(combo);
+        let _ = win::combo_add(combo, t("app.drive_combo.auto"));
+        for letter in b'D'..=b'Z' {
+            let item = format!("{}:", letter as char);
+            let _ = win::combo_add(combo, &item);
+        }
+        win::combo_set_index(combo, selected);
+    }
+
+    /// 按当前语言重建挂载方式下拉框，保留用户已选索引；空框时回落到已保存默认模式。
+    fn rebuild_mode_choices(&self) {
+        let combo = self.controls.mode_combo;
+        let fallback = match self.settings.default_mount_mode {
+            MountModeSetting::WinFsp => 0,
+            MountModeSetting::WebClient => 1,
+        };
+        let selected = win::combo_get_index(combo).unwrap_or(fallback).clamp(0, 1);
+        win::combo_reset(combo);
+        for mode in MountMode::ALL {
+            let _ = win::combo_add(combo, i18n::mount_mode_name(mode));
+        }
+        win::combo_set_index(combo, selected);
+    }
+
+    /// 重建界面语言下拉框：列出全部已注册语言的自称，并选中当前语言。
+    fn rebuild_language_combo(&self) {
+        let combo = self.controls.language_combo;
+        win::combo_reset(combo);
+        for index in 0..i18n::locale_count() {
+            if let Some(native_name) = i18n::native_name_at(index) {
+                let _ = win::combo_add(combo, native_name);
+            }
+        }
+        win::combo_set_index(combo, i18n::current_index() as isize);
+    }
+
+    /// 切换界面语言：先保存 ui.json.language，再立即刷新全部可见/隐藏页控件、下拉框、列表与托盘提示。
+    /// 保存失败时仍让新语言在本次运行生效，并明确提示下次启动可能恢复原语言；已有挂载不受影响。
+    fn select_language(&mut self, index: usize) {
+        if self.exit.is_exiting() {
+            return;
+        }
+        let Some(code) = i18n::code_at(index) else {
+            return;
+        };
+        if index == i18n::current_index() {
+            self.rebuild_language_combo();
+            return;
+        }
+        let code = code.to_owned();
+        let mut candidate = self.settings.clone();
+        candidate.language = code.clone();
+        let save_result = self.store.save(&candidate);
+        if !i18n::set_current(index) {
+            return;
+        }
+        self.settings = candidate;
+        // 旧语言的启动提示已不再适用：成功保存后它已无必要；保存失败时本次状态区立即给出当前语言说明。
+        self.startup_notice = None;
+        self.retranslate_ui();
+        let language = i18n::current_native_name();
+        match save_result {
+            Ok(()) => {
+                self.set_status(
+                    StatusLevel::Info,
+                    &tf("app.status.language_switched", &[("language", language)]),
+                );
+            }
+            Err(error) => {
+                let text = tf(
+                    "app.status.language_switch_save_failed",
+                    &[("language", language), ("error", &error.to_string())],
+                );
+                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+            }
+        }
+    }
+
+    /// 把所有原生控件文字、下拉选项、列表内容、关于页声明与窗口标题切换到当前线程语言。
+    fn retranslate_ui(&mut self) {
+        let c = self.controls;
+        win::set_text(
+            self.hwnd,
+            &tf("app.window_title", &[("version", APP_VERSION)]),
+        );
+        win::set_text(c.group_drives, t("win.group.drives"));
+        win::set_text(c.refresh, t("win.refresh"));
+        win::set_text(c.disconnect, t("win.disconnect"));
+        win::set_text(c.open_explorer, t("win.open_explorer"));
+        win::set_text(c.hint_drive, t("win.hint.drive"));
+        win::set_text(c.group_settings, t("win.group.settings"));
+        win::set_text(c.label_profile, t("win.label.profile"));
+        win::set_text(c.new_profile, t("win.new_profile"));
+        win::set_text(c.delete_profile, t("win.delete_profile"));
+        win::set_text(c.label_name, t("win.label.name"));
+        win::set_text(c.hint_name, t("win.hint.name"));
+        win::set_text(c.label_url, t("win.label.url"));
+        win::set_text(c.hint_url, t("win.hint.url"));
+        win::set_text(c.label_drive, t("win.label.drive"));
+        win::set_text(c.hint_drive_mode, t("win.hint.drive_mode"));
+        win::set_text(c.label_mode, t("win.label.mode"));
+        win::set_text(c.label_username, t("win.label.username"));
+        win::set_text(c.label_password, t("win.label.password"));
+        win::set_text(c.remember_check, t("win.remember"));
+        win::set_text(c.autostart_check, t("win.autostart"));
+        win::set_text(c.group_preferences, t("win.group.preferences"));
+        win::set_text(c.label_language, t("win.label.language"));
+        win::set_text(c.label_close_section, t("win.label.close_section"));
+        win::set_text(c.radio_close_ask, t("win.radio.close_ask"));
+        win::set_text(c.radio_close_minimize, t("win.radio.close_minimize"));
+        win::set_text(c.radio_close_exit, t("win.radio.close_exit"));
+        win::set_text(c.hint_preferences, t("win.hint.preferences"));
+        win::set_text(c.connect, t("win.connect"));
+        win::set_text(c.save_profile, t("win.save_profile"));
+        win::set_text(c.hint_connect, t("win.hint.connect"));
+        win::set_text(c.label_status, t("win.label.status"));
+        win::set_text(c.license_note, crate::license::license_brief_note());
+        win::set_text(
+            c.license_third_party,
+            crate::license::license_third_party_note(),
+        );
+        win::set_text(c.about_repo_link, about::project_repo_link_text());
+        win::set_text(c.about_author_link, about::author_github_link_text());
+        win::set_text(c.about_rs_link, about::winfsp_rs_link_text());
+        win::set_text(c.about_detail, &to_edit_text(&about::about_detail_text()));
+
+        self.rebuild_drive_choices();
+        self.rebuild_mode_choices();
+        self.rebuild_language_combo();
+        self.rebuild_profile_combo();
+        self.update_password_cue();
+
+        // 已挂载列表：就地更新表头，再按当前语言重填行内容并恢复原选中盘符。
+        let selected_drive = self.selected_drive_index();
+        win::retitle_list_columns(c.list);
+        self.populate_drive_list();
+        self.select_drive_index(selected_drive);
+        self.update_page_chrome();
+        self.update_list_columns();
+        self.update_control_states();
+        // 初始化阶段托盘尚未安装，由 initialize 用当前语言的 tooltip 安装；运行中切换则刷新现有图标提示。
+        if self.tray.is_added() {
+            self.refresh_tray_tip();
+        }
+        // SAFETY: hwnd 属于当前 UI 线程；仅请求重绘已更新的文字，不改变可见性或焦点。
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 1);
         }
     }
 
@@ -318,6 +470,8 @@ impl AppState {
         win::place(c.license_note, l.license_note, None);
         win::place(c.license_third_party, l.license_third_party, None);
         win::place(c.group_preferences, l.group_preferences, None);
+        win::place(c.label_language, l.label_language, None);
+        win::place(c.language_combo, l.language_combo, combo_h);
         win::place(c.label_close_section, l.label_close_section, None);
         win::place(c.radio_close_ask, l.radio_close_ask, None);
         win::place(c.radio_close_minimize, l.radio_close_minimize, None);
@@ -376,6 +530,8 @@ impl AppState {
         }
         for h in [
             c.group_preferences,
+            c.label_language,
+            c.language_combo,
             c.label_mode,
             c.mode_combo,
             c.autostart_check,
@@ -446,7 +602,13 @@ impl AppState {
         let managed = self.drives.iter().filter(|drive| drive.managed).count();
         win::set_text(
             self.controls.mount_summary,
-            &format!("当前共 {total} 个驱动器，其中本应用托管 {managed} 个"),
+            &tf(
+                "app.mount_summary",
+                &[
+                    ("total", &total.to_string()),
+                    ("managed", &managed.to_string()),
+                ],
+            ),
         );
     }
 
@@ -505,17 +667,37 @@ impl AppState {
             return;
         }
         let changed = self.active_page != page;
+        // SAFETY: IsZoomed 只读当前主窗口状态；必须在隐藏前读取，隐藏后系统不再保留最大化显示状态。
+        let was_maximized = changed && unsafe { IsZoomed(self.hwnd) != 0 };
+        if changed {
+            // 先在顶层窗口不可见时完成整页换装：DWM 会为新显示的窗口重新合成完整表面。
+            // 若在主窗口保持可见时仅 ShowWindow 子控件，隐藏页的像素会残留在新页分组框内
+            // （分组框只画边框/标题，且 WS_CLIPCHILDREN 阻挡父窗口擦除其矩形），表现为多页重叠。
+            // SAFETY: hwnd 为当前 UI 线程的有效主窗口；仅暂时隐藏，不销毁窗口或改变状态。
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
         self.active_page = page;
         self.apply_page_visibility();
         self.update_page_chrome();
         self.update_control_states();
-        self.focus_active_page();
         if changed {
-            // SAFETY: hwnd 为当前 UI 线程主窗口；仅请求重绘静态背景/标题。
+            // SAFETY: 同一 UI 线程内立即恢复显示，不激活、不改变 Z 序；随后恢复页内焦点并请求重绘。
             unsafe {
+                // SW_SHOWNOACTIVATE 只恢复最近一次普通尺寸位置；原为最大化时显式按最大化恢复。
+                ShowWindow(
+                    self.hwnd,
+                    if was_maximized {
+                        SW_SHOWMAXIMIZED
+                    } else {
+                        SW_SHOWNOACTIVATE
+                    },
+                );
                 InvalidateRect(self.hwnd, std::ptr::null(), 1);
             }
         }
+        self.focus_active_page();
     }
 
     /// 设置页关闭行为单选（即时保存；失败回滚内存与控件并提示，不改变关闭弹窗/托盘/退出逻辑）。
@@ -538,31 +720,29 @@ impl AppState {
                 self.settings = candidate;
                 self.startup_notice = None;
                 self.sync_close_action_controls();
-                let label = match desired {
-                    CloseAction::Ask => "每次询问",
-                    CloseAction::MinimizeToTray => "最小化到托盘",
-                    CloseAction::Exit => "直接关闭",
-                };
+                let label = t(match desired {
+                    CloseAction::Ask => "close_action.ask",
+                    CloseAction::MinimizeToTray => "close_action.minimize",
+                    CloseAction::Exit => "close_action.exit",
+                });
                 self.set_status(
                     StatusLevel::Info,
-                    &format!("关闭按钮行为已保存为“{label}”，并同步到托盘菜单与关闭策略。"),
+                    &tf("app.status.close_saved", &[("label", label)]),
                 );
             }
             Err(error) => {
                 // self.settings.close_action 保持原值；把三个单选回滚显示原设置。
                 self.sync_close_action_controls();
-                let label = match previous {
-                    CloseAction::Ask => "每次询问",
-                    CloseAction::MinimizeToTray => "最小化到托盘",
-                    CloseAction::Exit => "直接关闭",
-                };
-                self.show_status_and_balloon(
-                    StatusLevel::Warning,
-                    &format!(
-                        "无法保存关闭按钮行为（{error}）：已回滚为原设置“{label}”，本次未更改。"
-                    ),
-                    true,
+                let label = t(match previous {
+                    CloseAction::Ask => "close_action.ask",
+                    CloseAction::MinimizeToTray => "close_action.minimize",
+                    CloseAction::Exit => "close_action.exit",
+                });
+                let text = tf(
+                    "app.status.close_save_failed",
+                    &[("error", &error.to_string()), ("label", label)],
                 );
+                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
             }
         }
     }
@@ -577,9 +757,9 @@ impl AppState {
     /// 关于页固定 HTTPS 链接白名单：仅编译期常量，不接受外部输入；只由真实点击进入。
     fn open_about_link(&mut self, id: u16) {
         let (url, label) = match id {
-            model::IDC_ABOUT_REPO_LINK => (about::PROJECT_REPO_URL, "WinWebDAV 项目仓库"),
-            model::IDC_ABOUT_AUTHOR_LINK => (about::AUTHOR_GITHUB_URL, "作者 GitHub 主页"),
-            model::IDC_ABOUT_WINFSP_RS_LINK => (about::WINFSP_RS_URL, "winfsp-rs 上游仓库"),
+            model::IDC_ABOUT_REPO_LINK => (about::PROJECT_REPO_URL, t("about.label.repo")),
+            model::IDC_ABOUT_AUTHOR_LINK => (about::AUTHOR_GITHUB_URL, t("about.label.author")),
+            model::IDC_ABOUT_WINFSP_RS_LINK => (about::WINFSP_RS_URL, t("about.label.rs")),
             _ => return,
         };
         let operation = to_wide("open");
@@ -599,12 +779,15 @@ impl AppState {
         if code > 32 {
             self.set_status(
                 StatusLevel::Normal,
-                &format!("已在默认浏览器中打开{label}（{url}）。"),
+                &tf("app.link.opened", &[("label", label), ("url", url)]),
             );
         } else {
             self.set_status(
                 StatusLevel::Warning,
-                &format!("无法自动打开默认浏览器（错误码 {code}）；可手动访问：{url}"),
+                &tf(
+                    "app.link.open_failed",
+                    &[("code", &code.to_string()), ("url", url)],
+                ),
             );
         }
     }
@@ -621,11 +804,24 @@ impl AppState {
         } else {
             self.layout.list.w
         };
-        let drive_w = scale(60, dpi);
-        let mode_w = scale(170, dpi);
-        let owner_w = scale(104, dpi);
-        let capacity_w = scale(260, dpi);
-        let spare = scale(24, dpi);
+        // 默认中文列宽保持既有视觉；其他语言使用更长的英文式表头/容量文案，重新分配固定列宽。
+        let (drive_w, mode_w, owner_w, capacity_w, spare) = if i18n::is_default_locale() {
+            (
+                scale(60, dpi),
+                scale(170, dpi),
+                scale(104, dpi),
+                scale(260, dpi),
+                scale(24, dpi),
+            )
+        } else {
+            (
+                scale(60, dpi),
+                scale(150, dpi),
+                scale(120, dpi),
+                scale(290, dpi),
+                scale(4, dpi),
+            )
+        };
         let remote_w =
             (avail - drive_w - mode_w - owner_w - capacity_w - spare).max(scale(120, dpi));
         let widths = [drive_w, mode_w, owner_w, capacity_w, remote_w];
@@ -750,7 +946,7 @@ impl AppState {
             self.update_control_states();
             self.set_status(
                 StatusLevel::Error,
-                &format!("无法启动后台线程（{error}），请重试。"),
+                &tf("app.error.spawn_thread", &[("error", &error.to_string())]),
             );
             self.restore_focus_after_job(restore_focus);
         }
@@ -797,6 +993,8 @@ impl AppState {
         win::enable(c.remember_check, !busy);
         win::enable(c.connect, !busy);
         win::enable(c.save_profile, !busy);
+        // 语言切换只改界面与 ui.json.language，不触碰挂载；后台任务进行中与退出阶段仍可切换。
+        win::enable(c.language_combo, !self.exit.is_exiting());
     }
 
     fn selected_drive_index(&self) -> Option<usize> {
@@ -845,18 +1043,18 @@ impl AppState {
                 SendMessageW(list, LVM_INSERTITEMW, 0, &item as *const LVITEMW as LPARAM);
             }
             // 列：盘符 | 方式（界面全名）| 归属 | 容量真实文字 | 远程名称/规范化 URL。
-            set_subitem(list, row, 1, drive.mode.display_name());
+            set_subitem(list, row, 1, i18n::mount_mode_table_name(drive.mode));
             let owner = if drive.managed {
-                "本应用托管"
+                t("app.owner.managed")
             } else {
-                "外部（只读）"
+                t("app.owner.external")
             };
             set_subitem(list, row, 2, owner);
             set_subitem(
                 list,
                 row,
                 3,
-                &sanitize_inline(&drive.capacity.display_text()),
+                &sanitize_inline(&i18n::capacity_text(drive.capacity)),
             );
             set_subitem(list, row, 4, &sanitize_inline(&drive.remote_name));
         }
@@ -912,7 +1110,7 @@ impl AppState {
     fn rebuild_profile_combo(&mut self) {
         let combo = self.controls.profile_combo;
         win::combo_reset(combo);
-        let _ = win::combo_add(combo, "（新建配置）");
+        let _ = win::combo_add(combo, t("app.profile.new_placeholder"));
         for profile in &self.profiles {
             let text = format!(
                 "{} — {}",
@@ -939,9 +1137,9 @@ impl AppState {
             .selected_profile()
             .is_some_and(|profile| profile.has_saved_password);
         let cue = if has_saved {
-            "已保存密码（留空沿用）"
+            t("app.password.cue_saved")
         } else {
-            "请输入密码"
+            t("app.password.cue_enter")
         };
         win::set_cue_banner(self.controls.password_edit, cue);
     }
@@ -1009,14 +1207,12 @@ impl AppState {
             // 设置页要求：保存失败时回滚内存与下拉框到原值并提示，不改本次后续连接所用模式。
             self.settings.default_mount_mode = previous;
             self.sync_mode_combo();
-            let label = jobs::core_mount_mode(previous).display_name();
-            self.show_status_and_balloon(
-                StatusLevel::Warning,
-                &format!(
-                    "无法保存默认挂载方式偏好（{error}）：已回滚为原设置“{label}”，本次未更改。"
-                ),
-                true,
+            let label = i18n::mount_mode_name(jobs::core_mount_mode(previous));
+            let text = tf(
+                "app.status.mode_save_failed",
+                &[("error", &error.to_string()), ("label", label)],
             );
+            self.show_status_and_balloon(StatusLevel::Warning, &text, true);
             return;
         }
         self.settings = candidate;
@@ -1027,10 +1223,12 @@ impl AppState {
         let available = availability.is_available();
         self.winfsp_status = Some(availability);
         let core_mode = jobs::core_mount_mode(selected);
-        let text = format!(
-            "默认挂载方式已保存为：{}。仅影响之后的手动连接；不会改变已有挂载或自动重挂条目的记录模式。\n{}",
-            core_mode.display_name(),
-            winfsp_text
+        let text = tf(
+            "app.status.mode_saved",
+            &[
+                ("mode", i18n::mount_mode_name(core_mode)),
+                ("winfsp", &winfsp_text),
+            ],
         );
         let level = if selected == MountModeSetting::WinFsp && !available {
             StatusLevel::Warning
@@ -1059,10 +1257,7 @@ impl AppState {
         let Some(service) = self.acquire_service() else {
             return;
         };
-        self.set_status(
-            StatusLevel::Info,
-            "正在刷新驱动器、挂载方式可用性与已保存配置…",
-        );
+        self.set_status(StatusLevel::Info, t("app.status.refreshing"));
         self.submit_job(service, |service| jobs::refresh(service.as_ref()));
     }
 
@@ -1079,21 +1274,24 @@ impl AppState {
             return;
         }
         let Some(profile) = self.selected_profile().cloned() else {
-            self.set_status(StatusLevel::Warning, "请先选择要删除的已保存配置。");
+            self.set_status(StatusLevel::Warning, t("app.status.delete_no_profile"));
             return;
         };
         let Some(service) = self.acquire_service() else {
             return;
         };
         let name = sanitize_inline(&profile.name);
-        let prompt = format!(
-            "确定要删除配置“{name}”吗？\n\n该操作会同时删除此配置已保存的密码（如有），且无法撤销。"
-        );
-        if !win::confirm_yes_no(self.hwnd, "删除配置", &prompt, false) {
+        let prompt = tf("app.confirm.delete_profile.text", &[("name", &name)]);
+        if !win::confirm_yes_no(
+            self.hwnd,
+            t("app.confirm.delete_profile.caption"),
+            &prompt,
+            false,
+        ) {
             return;
         }
         let id = profile.id.clone();
-        self.set_status(StatusLevel::Info, "正在删除配置…");
+        self.set_status(StatusLevel::Info, t("app.status.deleting"));
         self.submit_job(service, move |service| {
             jobs::delete_profile(service.as_ref(), id)
         });
@@ -1112,12 +1310,9 @@ impl AppState {
         // 明文 HTTP 必须在调用 mount 之前取得显式确认；取消则完全不触碰服务。
         let allow_http = match model::http_risk(&url) {
             HttpRisk::NeedsConfirm => {
-                let prompt = "您正在使用明文 HTTP 连接。\n\n明文 HTTP 不会加密传输，您的用户名、密码以及文件内容可能被窃听或篡改，并且该连接可能被系统策略阻止。\n\n建议改用 HTTPS。仍要继续连接吗？";
-                if !win::confirm_yes_no(self.hwnd, "确认使用明文 HTTP", prompt, true) {
-                    self.set_status(
-                        StatusLevel::Warning,
-                        "已取消连接：未允许使用明文 HTTP，未更改任何网络映射。",
-                    );
+                let prompt = t("app.confirm.http.text");
+                if !win::confirm_yes_no(self.hwnd, t("app.confirm.http.caption"), prompt, true) {
+                    self.set_status(StatusLevel::Warning, t("app.status.http_cancelled"));
                     return;
                 }
                 true
@@ -1155,7 +1350,10 @@ impl AppState {
         let selected_mode = jobs::core_mount_mode(request.mode);
         self.set_status(
             StatusLevel::Info,
-            &format!("正在连接（{}），请稍候…", selected_mode.display_name()),
+            &tf(
+                "app.status.connecting",
+                &[("mode", i18n::mount_mode_name(selected_mode))],
+            ),
         );
         self.submit_job(service, move |service| {
             jobs::connect(service.as_ref(), request)
@@ -1202,7 +1400,7 @@ impl AppState {
             password,
             selected_had_saved_password,
         };
-        self.set_status(StatusLevel::Info, "正在保存配置…");
+        self.set_status(StatusLevel::Info, t("app.status.saving_profile"));
         self.submit_job(service, move |service| {
             jobs::save_profile(service.as_ref(), request)
         });
@@ -1213,24 +1411,30 @@ impl AppState {
             return;
         }
         let Some(index) = self.selected_drive_index() else {
-            self.set_status(StatusLevel::Warning, "请先在列表中选择要断开的网络驱动器。");
+            self.set_status(
+                StatusLevel::Warning,
+                t("app.status.disconnect_no_selection"),
+            );
             return;
         };
         let Some(drive) = self.drives.get(index).cloned() else {
             return;
         };
         if !drive.managed {
-            self.set_status(
-                StatusLevel::Warning,
-                "所选驱动器不是本应用建立的映射，只读显示，不能在此断开。",
-            );
+            self.set_status(StatusLevel::Warning, t("app.status.disconnect_external"));
             return;
         }
         let Some(service) = self.acquire_service() else {
             return;
         };
         let letter = drive.drive;
-        self.set_status(StatusLevel::Info, &format!("正在断开 {letter}…"));
+        self.set_status(
+            StatusLevel::Info,
+            &tf(
+                "app.status.disconnecting",
+                &[("drive", &letter.to_string())],
+            ),
+        );
         self.submit_job(service, move |service| {
             jobs::unmount(service.as_ref(), letter)
         });
@@ -1238,7 +1442,7 @@ impl AppState {
 
     fn begin_open_explorer(&mut self) {
         let Some(index) = self.selected_drive_index() else {
-            self.set_status(StatusLevel::Warning, "请先在列表中选择一个已连接的驱动器。");
+            self.set_status(StatusLevel::Warning, t("app.status.open_no_selection"));
             return;
         };
         let Some(drive) = self.drives.get(index).cloned() else {
@@ -1254,9 +1458,9 @@ impl AppState {
         if !winfsp_owned && drive_type != DRIVE_TYPE_REMOTE {
             self.set_status(
                 StatusLevel::Error,
-                &format!(
-                    "无法打开资源管理器：{} 当前不是已连接的网络驱动器或自有 WinFsp 虚拟盘。请刷新列表后重试。",
-                    drive.drive
+                &tf(
+                    "app.status.open_not_available",
+                    &[("drive", &drive.drive.to_string())],
                 ),
             );
             return;
@@ -1280,14 +1484,20 @@ impl AppState {
         if code > 32 {
             self.set_status(
                 StatusLevel::Normal,
-                &format!("已在资源管理器中打开 {}。", drive.drive),
+                &tf(
+                    "app.status.opened_in_explorer",
+                    &[("drive", &drive.drive.to_string())],
+                ),
             );
         } else {
             self.set_status(
                 StatusLevel::Error,
-                &format!(
-                    "无法打开资源管理器（错误码 {code}）。请确认 {} 仍然存在，或刷新列表后重试。",
-                    drive.drive
+                &tf(
+                    "app.status.explorer_failed",
+                    &[
+                        ("code", &code.to_string()),
+                        ("drive", &drive.drive.to_string()),
+                    ],
                 ),
             );
         }
@@ -1338,15 +1548,13 @@ impl AppState {
         };
         let code = result as isize;
         if code > 32 {
-            self.set_status(
-                StatusLevel::Normal,
-                "已在默认浏览器中打开 WinFsp 官方项目主页（https://github.com/winfsp/winfsp）。",
-            );
+            self.set_status(StatusLevel::Normal, t("app.status.winfsp_site_opened"));
         } else {
             self.set_status(
                 StatusLevel::Warning,
-                &format!(
-                    "无法自动打开默认浏览器（错误码 {code}）。Windows 未启动浏览器，可手动访问：{WINFSP_PROJECT_URL}"
+                &tf(
+                    "app.status.browser_failed",
+                    &[("code", &code.to_string()), ("url", WINFSP_PROJECT_URL)],
                 ),
             );
         }
@@ -1360,6 +1568,14 @@ impl AppState {
         }
         if code == CBN_SELCHANGE as u16 && id == model::IDC_MODE_COMBO {
             self.on_mode_selected();
+            return;
+        }
+        if code == CBN_SELCHANGE as u16 && id == model::IDC_LANGUAGE_COMBO {
+            if let Some(index) = win::combo_get_index(self.controls.language_combo) {
+                if index >= 0 {
+                    self.select_language(index as usize);
+                }
+            }
             return;
         }
         if code != BN_CLICKED as u16 {
@@ -1585,7 +1801,10 @@ impl AppState {
             Err(error) => {
                 self.set_status(
                     StatusLevel::Error,
-                    &format!("保存配置失败：{}", sanitize_inline(&error.message)),
+                    &tf(
+                        "app.status.save_profile_failed",
+                        &[("error", &sanitize_inline(&i18n::core_error_text(&error)))],
+                    ),
                 );
                 return;
             }
@@ -1638,7 +1857,7 @@ impl AppState {
             .iter()
             .find(|profile| profile.id == id)
             .map(|profile| profile.name.clone())
-            .unwrap_or_else(|| "所选配置".to_owned());
+            .unwrap_or_else(|| t("app.profile.selected_fallback").to_owned());
         match outcome {
             Ok(()) => {
                 let update = messages::format_delete_success(&deleted_name, &profiles);
@@ -1699,30 +1918,37 @@ impl AppState {
             }
             Ok(report) => {
                 self.exit.abort();
-                let mut lines = vec![
-                    "无法安全退出：以下本实例挂载未能卸载，窗口、托盘、挂载与自动重挂记录均已保留。"
-                        .to_owned(),
-                ];
+                let mut lines = vec![t("app.shutdown.failed_header").to_owned()];
                 for failure in &report.failed {
-                    lines.push(format!(
-                        "{}（{}）：{}",
-                        failure.drive,
-                        failure.mode.display_name(),
-                        sanitize_inline(&failure.error.message)
+                    let drive = failure.drive.to_string();
+                    let error = sanitize_inline(&i18n::core_error_text(&failure.error));
+                    lines.push(tf(
+                        "app.shutdown.failure_item",
+                        &[
+                            ("drive", &drive),
+                            ("mode", i18n::mount_mode_name(failure.mode)),
+                            ("error", &error),
+                        ],
                     ));
                 }
                 if !report.unmounted.is_empty() {
                     let done: Vec<String> = report
                         .unmounted
                         .iter()
-                        .map(|item| format!("{}（{}）", item.drive, item.mode.display_name()))
+                        .map(|item| {
+                            tf(
+                                "app.shutdown.unmounted_item",
+                                &[
+                                    ("drive", &item.drive.to_string()),
+                                    ("mode", i18n::mount_mode_name(item.mode)),
+                                ],
+                            )
+                        })
                         .collect();
-                    lines.push(format!("本次已成功卸载：{}。", done.join("、")));
+                    let joined = done.join(t("app.list.separator"));
+                    lines.push(tf("app.shutdown.unmounted", &[("drives", &joined)]));
                 }
-                lines.push(
-                    "请关闭占用该盘符的文件或程序后，再次点击关闭/托盘“退出”重试；也可取消并继续使用。"
-                        .to_owned(),
-                );
+                lines.push(t("app.shutdown.guidance").to_owned());
                 let text = lines.join("\n");
                 self.show_status_and_balloon(StatusLevel::Error, &text, true);
                 // 若原先隐藏在托盘，恢复显示主窗口让用户看见逐项错误（在 pump 中借用之外执行）。
@@ -1730,9 +1956,9 @@ impl AppState {
             }
             Err(error) => {
                 self.exit.abort();
-                let text = format!(
-                    "安全退出失败：{}。窗口、托盘、挂载与自动重挂记录均未清理；请稍后重试退出。",
-                    sanitize_inline(&error.message)
+                let text = tf(
+                    "app.shutdown.error",
+                    &[("error", &sanitize_inline(&i18n::core_error_text(&error)))],
                 );
                 self.show_status_and_balloon(StatusLevel::Error, &text, true);
                 self.pending_show_window = true;
@@ -1742,31 +1968,48 @@ impl AppState {
 
     // ---------- 开机自启、启动到托盘与 5C 自动重挂 ----------
 
-    /// 用户显式点击“登录 Windows 后自动启动（最小化到托盘）”：勾选写入/更新 Run，取消勾选删除。
+    /// 用户显式点击设置页复选框：读取勾选状态并交给统一自启切换逻辑。
     fn on_autostart_toggled(&mut self) {
+        let desired = win::get_check(self.controls.autostart_check);
+        self.apply_autostart_desired(desired);
+    }
+
+    /// 右键托盘菜单“开机自启”：与设置页复选框共用同一注册表写入/删除流程与结果提示。
+    /// 菜单勾选状态来自真实观察到的 AutostartState，切换后同步复选框与托盘下次菜单快照。
+    fn toggle_autostart_from_tray(&mut self) {
+        if self.exit.is_exiting() {
+            return;
+        }
+        let currently_enabled = self.autostart_state == AutostartState::Enabled;
+        self.apply_autostart_desired(!currently_enabled);
+    }
+
+    /// 按期望状态写入或删除 HKCU Run；先按真实结果恢复复选框，再给出当前语言的可读状态。
+    fn apply_autostart_desired(&mut self, desired: bool) {
         let control = self.controls.autostart_check;
-        let desired = win::get_check(control);
         let outcome = self.autostart.set_enabled(desired);
-        // 先按真实结果恢复/保持复选框，再给出可读状态；失败绝不假装已启用/已关闭。
         win::set_check(control, outcome.checkbox_checked());
         match outcome {
             AutostartToggleOutcome::Enabled => {
                 self.autostart_state = AutostartState::Enabled;
-                self.set_status(
-                    StatusLevel::Success,
-                    "已启用登录 Windows 后自动启动（最小化到托盘）。下次登录 Windows 时将最小化到托盘启动。",
-                );
+                self.set_status(StatusLevel::Success, t("app.autostart.enabled"));
             }
             AutostartToggleOutcome::Disabled => {
                 self.autostart_state = AutostartState::Disabled;
-                self.set_status(StatusLevel::Info, "已关闭登录 Windows 后自动启动。");
+                self.set_status(StatusLevel::Info, t("app.autostart.disabled"));
             }
             AutostartToggleOutcome::EnableFailed(error) => {
-                let text = format!("无法启用开机自启：{error}。复选框已恢复为未勾选。");
+                let text = tf(
+                    "app.autostart.enable_failed",
+                    &[("error", &error.to_string())],
+                );
                 self.show_status_and_balloon(StatusLevel::Error, &text, true);
             }
             AutostartToggleOutcome::DisableFailed(error) => {
-                let text = format!("无法关闭开机自启：{error}。复选框保持勾选。");
+                let text = tf(
+                    "app.autostart.disable_failed",
+                    &[("error", &error.to_string())],
+                );
                 self.show_status_and_balloon(StatusLevel::Error, &text, true);
             }
         }
@@ -1784,7 +2027,7 @@ impl AppState {
                 return;
             };
             let entries = self.settings.auto_remount.clone();
-            self.set_status(StatusLevel::Info, "正在后台检查并自动重挂上次保持的配置…");
+            self.set_status(StatusLevel::Info, t("app.status.auto_remount_starting"));
             self.submit_job(service, move |service| {
                 jobs::auto_remount(service.as_ref(), entries)
             });
@@ -1810,7 +2053,7 @@ impl AppState {
                 let warning = messages::format_record_save_failure(removing, &error).text;
                 let _ = self
                     .tray
-                    .show_balloon("WinWebDAV 自动重挂记录", &warning, true);
+                    .show_balloon(t("app.balloon.remount_title"), &warning, true);
                 Some(warning)
             }
         }
@@ -1835,7 +2078,7 @@ impl AppState {
                 let warning = messages::format_record_save_failure(true, &error).text;
                 let _ = self
                     .tray
-                    .show_balloon("WinWebDAV 自动重挂记录", &warning, true);
+                    .show_balloon(t("app.balloon.remount_title"), &warning, true);
                 Some(warning)
             }
         }
@@ -1895,13 +2138,14 @@ impl AppState {
             }
             Err(error) => {
                 // ADR §9.4：卸载已成功时记录清理写盘失败仍退出，但必须如实告知下次可能按旧记录重挂。
-                let text = format!(
-                    "自动重挂记录清理保存失败（{error}）：本次仍将退出，但下次登录可能按旧记录尝试重挂。"
+                let text = tf(
+                    "app.remount.clear_save_failed",
+                    &[("error", &error.to_string())],
                 );
                 self.set_status(StatusLevel::Warning, &text);
                 let _ = self
                     .tray
-                    .show_balloon("WinWebDAV 自动重挂记录", &text, true);
+                    .show_balloon(t("app.balloon.remount_title"), &text, true);
             }
         }
     }
@@ -1948,7 +2192,7 @@ impl AppState {
             let warning = matches!(level, StatusLevel::Warning | StatusLevel::Error);
             let _ = self
                 .tray
-                .show_balloon("WinWebDAV 设置提示", &owned, warning);
+                .show_balloon(t("app.balloon.settings_title"), &owned, warning);
         }
     }
 
@@ -1961,10 +2205,12 @@ impl AppState {
     fn on_tray_callback(&mut self, lparam: LPARAM) {
         let event = (lparam as usize & 0xFFFF) as u32;
         match event {
-            WM_LBUTTONDBLCLK => {
-                // 双击恢复并前置主窗口（若对话框/菜单正在模态，待其结束后执行）。
+            // 左键单击（以及双击中的松开事件）直接打开主窗口，不弹菜单；退出阶段忽略。
+            WM_LBUTTONUP | WM_LBUTTONDBLCLK if !self.exit.is_exiting() => {
+                // 若对话框/菜单正在模态，恢复动作由消息循环在借用之外执行。
                 self.pending_show_window = true;
             }
+            // 右键单击只打开上下文菜单；菜单已打开或退出阶段不重复弹出。
             WM_RBUTTONUP | WM_CONTEXTMENU if !self.tray_menu_active && !self.exit.is_exiting() => {
                 self.pending_tray_menu = true;
             }
@@ -1976,11 +2222,16 @@ impl AppState {
     fn handle_tray_command(&mut self, command: u32) {
         match command {
             model::IDM_TRAY_SHOW => self.pending_show_window = true,
+            model::IDM_TRAY_AUTOSTART => self.toggle_autostart_from_tray(),
             model::IDM_TRAY_RESTORE_ASK => self.restore_ask_setting(),
             model::IDM_TRAY_EXIT if !self.exit.is_exiting() => {
                 self.pending_exit_trigger = Some(ExitTrigger::TrayMenu);
             }
-            _ => {}
+            _ => {
+                if let Some(index) = model::tray_language_index(command) {
+                    self.select_language(index);
+                }
+            }
         }
     }
 
@@ -2066,10 +2317,7 @@ impl AppState {
         }
         if let Some(trigger) = self.pending_exit_trigger.take() {
             if self.pending.is_some() {
-                self.set_status(
-                    StatusLevel::Warning,
-                    "当前操作尚未完成，暂时不能退出；请稍候重试。",
-                );
+                self.set_status(StatusLevel::Warning, t("app.status.busy_exit"));
             } else {
                 return Some(UiAction::Exit(trigger));
             }
@@ -2087,6 +2335,7 @@ impl AppState {
             return Some(UiAction::ShowTrayMenu {
                 lines: self.tray_status_lines(),
                 ask_checked: self.settings.close_action == CloseAction::Ask,
+                autostart_checked: self.autostart_state == AutostartState::Enabled,
             });
         }
         if self.pending_close_request {
@@ -2097,10 +2346,7 @@ impl AppState {
             let policy = ClosePolicy::new(self.settings.close_action);
             match policy.decision(self.pending.is_some(), self.exit.is_exiting()) {
                 CloseDecision::IgnoreBusy => {
-                    self.set_status(
-                        StatusLevel::Warning,
-                        "当前操作尚未完成，暂时不能关闭；请稍候再试。",
-                    );
+                    self.set_status(StatusLevel::Warning, t("app.status.busy_close"));
                 }
                 CloseDecision::MinimizeToTray => return Some(UiAction::MinimizeToTray),
                 CloseDecision::BeginExit => {
@@ -2209,7 +2455,7 @@ unsafe fn minimize_to_tray_now(state_ptr: *mut AppState) -> bool {
         let state = &mut *state_ptr;
         state.show_status_and_balloon(
             StatusLevel::Warning,
-            "无法创建托盘图标，窗口保持可见；请稍后重试关闭。",
+            t("app.status.tray_failed_close"),
             true,
         );
         return false;
@@ -2233,10 +2479,7 @@ unsafe fn request_safe_exit(state_ptr: *mut AppState, trigger: ExitTrigger) -> b
     }
     if state.pending.is_some() {
         state.exit.abort();
-        state.set_status(
-            StatusLevel::Warning,
-            "当前操作尚未完成，暂时不能退出；请稍候重试。",
-        );
+        state.set_status(StatusLevel::Warning, t("app.status.busy_exit"));
         return false;
     }
     let Some(service) = state.service.clone() else {
@@ -2246,10 +2489,7 @@ unsafe fn request_safe_exit(state_ptr: *mut AppState, trigger: ExitTrigger) -> b
         state.pending_finalize_exit = true;
         return false;
     };
-    state.set_status(
-        StatusLevel::Info,
-        "正在安全断开本实例托管的虚拟盘与映射，请稍候…",
-    );
+    state.set_status(StatusLevel::Info, t("app.status.securely_exiting"));
     state.submit_job(service, |service| jobs::shutdown(service.as_ref()));
     if state.pending.is_none() {
         // spawn_job 失败：submit_job 已显示错误并回滚 pending；取消退出状态，不清理任何记录。
@@ -2278,7 +2518,7 @@ unsafe fn finalize_exit_now(state_ptr: *mut AppState) -> bool {
         let _ = state.tray.update_tip(&tip);
         state.show_status_and_balloon(
             StatusLevel::Error,
-            "无法关闭主窗口，已取消退出；请稍后重试。",
+            t("app.status.close_window_failed"),
             true,
         );
         return false;
@@ -2317,14 +2557,23 @@ pub fn pump_ui_actions(state_ptr: *mut AppState) -> bool {
                     return true;
                 }
             }
-            UiAction::ShowTrayMenu { lines, ask_checked } => {
+            UiAction::ShowTrayMenu {
+                lines,
+                ask_checked,
+                autostart_checked,
+            } => {
                 let owner = unsafe { (*state_ptr).hwnd };
-                let Some(menu) = PopupMenu::build(&lines, ask_checked) else {
+                let Some(menu) = PopupMenu::build(
+                    &lines,
+                    ask_checked,
+                    autostart_checked,
+                    i18n::current_index(),
+                ) else {
                     let state = unsafe { &mut *state_ptr };
                     state.tray_menu_active = false;
                     state.show_status_and_balloon(
                         StatusLevel::Warning,
-                        "无法创建托盘菜单，请稍后重试。",
+                        t("app.status.tray_menu_failed"),
                         false,
                     );
                     continue;
@@ -2347,7 +2596,7 @@ pub fn pump_ui_actions(state_ptr: *mut AppState) -> bool {
                     state.close_dialog_active = false;
                     state.show_status_and_balloon(
                         StatusLevel::Warning,
-                        "无法显示关闭选择对话框，窗口保持打开；请稍后重试。",
+                        t("app.status.close_dialog_failed"),
                         true,
                     );
                     continue;
@@ -2376,11 +2625,10 @@ pub fn pump_ui_actions(state_ptr: *mut AppState) -> bool {
 /// 启动时对 Run 值的失败/不匹配给出可选的非阻塞说明；缺失或精确匹配不提示。
 fn autostart_notice(state: AutostartState) -> Option<String> {
     match state {
-        AutostartState::OtherPathOrArgs => Some(
-            "检测到注册表开机自启项“WinWebDAV”指向其它路径或参数，当前显示为未勾选，不会自动改写；如需启用请手动勾选“登录 Windows 后自动启动（最小化到托盘）”。".to_owned(),
-        ),
-        AutostartState::ReadFailed(code) => Some(format!(
-            "无法读取开机自启设置（Win32 错误 {code}），当前显示为未勾选；如需启用请手动勾选后重试。"
+        AutostartState::OtherPathOrArgs => Some(t("app.autostart.notice.other_path").to_owned()),
+        AutostartState::ReadFailed(code) => Some(tf(
+            "app.autostart.notice.read_failed",
+            &[("code", &code.to_string())],
         )),
         AutostartState::Disabled | AutostartState::Enabled => None,
     }

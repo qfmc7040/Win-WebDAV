@@ -13,16 +13,16 @@
    "source": "dist/WinWebDAV.exe",
    "relativePath": "WinWebDAV.exe",
    "role": "app-exe",
-   "size": 3103232,
-   "sha256": "a2704bd79c0a5fc93d021fe8452b8644f785e54993eed7ad7c4a2b7bc3b22039"
+   "size": 3283456,
+   "sha256": "7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758"
   },
   {
    "resource": "WinWebDAV.payload.winwebdav-cli.exe",
    "source": "dist/winwebdav-cli.exe",
    "relativePath": "winwebdav-cli.exe",
    "role": "cli-exe",
-   "size": 2791424,
-   "sha256": "f064eea7f5cdb63416005026c9e8b7d9b8827175c6cd50f6957b972274fc8716"
+   "size": 2971136,
+   "sha256": "fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3"
   },
   {
    "resource": "WinWebDAV.payload.winfsp.msi",

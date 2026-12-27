@@ -1,3 +1,6 @@
-// WinWebDAV 最终 exe 的内嵌清单资源：仅激活 Common Controls v6（TaskDialogIndirect / 视觉样式）。
-// 资源 ID 1、类型 24 (RT_MANIFEST)，与 Windows 加载器的应用清单约定一致。
+// WinWebDAV.exe 的内嵌原生资源：应用图标 + 激活 Common Controls v6 的清单。
+// 图标组 ID 为 1（RT_GROUP_ICON），内含 16–256 px 多尺寸帧，供 shell、窗口类与托盘读取。
+1 ICON "winwebdav.ico"
+
+// 资源 ID 1、类型 24 (RT_MANIFEST)，与 Windows 加载器的应用清单约定一致；与图标类型不同，互不冲突。
 1 24 "winwebdav.manifest"

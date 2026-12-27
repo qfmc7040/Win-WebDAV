@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>WinWebDAV · 图标风格提案</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { background: #eef3f9; }
+  .board {
+    position: relative; width: 1600px; height: 1120px; padding: 52px 56px 34px;
+    overflow: hidden; display: flex; flex-direction: column;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    color: #0f172a;
+    background:
+      radial-gradient(860px 480px at 93% -6%, rgba(37,99,235,.14) 0%, rgba(37,99,235,0) 70%),
+      radial-gradient(760px 540px at -7% 110%, rgba(14,165,233,.13) 0%, rgba(14,165,233,0) 70%),
+      linear-gradient(180deg, #f7f9fc 0%, #edf2f8 100%);
+  }
+  .board::before {
+    content: ""; position: absolute; right: -190px; top: -286px; width: 640px; height: 640px;
+    border-radius: 50%; border: 1px solid rgba(37,99,235,.12);
+    box-shadow: 0 0 0 72px rgba(37,99,235,.035), 0 0 0 150px rgba(37,99,235,.025);
+    pointer-events: none;
+  }
+  .topbar { position: relative; display: flex; align-items: center; justify-content: space-between; margin-bottom: 30px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brandmark {
+    width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #1847D1 0%, #2563EB 52%, #0BA5EC 100%);
+    color: #fff; font: 800 20px/1 "Segoe UI", sans-serif; padding-bottom: 2px;
+    box-shadow: 0 7px 16px rgba(37,99,235,.28);
+  }
+  .brandname { font: 700 20px/1 "Segoe UI", sans-serif; letter-spacing: -.015em; color: #10203a; }
+  .brandslash { color: #b7c4d4; font: 400 20px/1 "Segoe UI", sans-serif; margin: 0 2px; }
+  .brandsub { font: 700 11.5px/1 "Segoe UI", sans-serif; letter-spacing: .2em; color: #63778f; }
+  .edition {
+    font: 700 11px/1 "Segoe UI", sans-serif; letter-spacing: .17em; color: #4d6683;
+    padding: 10px 15px; border: 1px solid rgba(100,116,139,.24); border-radius: 999px;
+    background: rgba(255,255,255,.56);
+  }
+  .hero { position: relative; display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 32px; }
+  h1 { margin: 0; color: #0c1930; font-size: 64px; line-height: 1.14; font-weight: 800; letter-spacing: -.035em; }
+  h1 .accent {
+    background: linear-gradient(100deg, #1748CE 0%, #2563EB 46%, #089EDB 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .subtitle { margin: 14px 0 0 2px; font-size: 18px; line-height: 1.65; color: #52647b; letter-spacing: .012em; }
+  .subtitle b { color: #203b5c; font-weight: 700; }
+  .hero-note { text-align: right; padding-bottom: 9px; }
+  .hero-note .big { font-size: 16px; line-height: 1.5; font-weight: 700; color: #213c5c; letter-spacing: .03em; }
+  .hero-note .small { margin-top: 8px; font: 700 10px/1 "Segoe UI", sans-serif; letter-spacing: .2em; color: #7a8da6; }
+  .cards { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px; align-items: stretch; }
+  .card {
+    display: flex; flex-direction: column; min-width: 0; padding: 20px 20px 18px;
+    border-radius: 28px; border: 1.5px solid rgba(213,224,237,.95);
+    background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+    box-shadow: 0 22px 42px -24px rgba(15,35,65,.28), 0 3px 8px rgba(15,23,42,.045);
+  }
+  .card.recommended {
+    border-color: #3B82F6;
+    box-shadow: 0 26px 46px -22px rgba(37,99,235,.42), 0 4px 12px rgba(37,99,235,.1);
+  }
+  .well {
+    position: relative; height: 276px; border-radius: 21px; display: grid; place-items: center; flex: none;
+    background: radial-gradient(120% 120% at 28% 14%, #f0f5fb 0%, #dfe9f4 51%, #ccdaeb 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.8), inset 0 -1px 0 rgba(100,116,139,.08);
+  }
+  .well::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background-image: radial-gradient(rgba(255,255,255,.75) 1px, transparent 1.3px); background-size: 18px 18px;
+    -webkit-mask-image: linear-gradient(150deg, #000 0%, rgba(0,0,0,.25) 52%, transparent 78%);
+    mask-image: linear-gradient(150deg, #000 0%, rgba(0,0,0,.25) 52%, transparent 78%); opacity: .55;
+  }
+  .well::after {
+    content: ""; position: absolute; left: 50%; bottom: 19px; width: 146px; height: 20px; transform: translateX(-50%);
+    background: rgba(30,64,125,.2); filter: blur(13px); border-radius: 50%; pointer-events: none;
+  }
+  .icon { position: relative; z-index: 1; display: block; width: 234px; height: 234px; filter: drop-shadow(0 12px 14px rgba(20,44,82,.16)); }
+  .index {
+    position: absolute; z-index: 3; top: 13px; left: 13px; min-width: 39px; height: 28px; padding: 0 10px;
+    display: inline-flex; align-items: center; justify-content: center; border-radius: 999px;
+    background: rgba(255,255,255,.76); border: 1px solid rgba(255,255,255,.95); color: #263b54;
+    font: 700 12.5px/1 "Segoe UI", sans-serif; letter-spacing: .08em; box-shadow: 0 3px 8px rgba(35,55,85,.08);
+  }
+  .pick {
+    position: absolute; z-index: 3; top: 13px; right: 13px; display: inline-flex; align-items: center; gap: 3px;
+    padding: 7px 10px 7px 11px; border-radius: 999px; color: #fff;
+    font: 700 11.5px/1 "Microsoft YaHei", sans-serif; letter-spacing: .03em;
+    background: linear-gradient(135deg, #2563EB 0%, #0B97E2 100%); box-shadow: 0 6px 14px rgba(37,99,235,.32);
+  }
+  .title-row { display: flex; align-items: baseline; gap: 10px; margin: 19px 2px 0; white-space: nowrap; }
+  h2 { margin: 0; color: #101e36; font-size: 28px; line-height: 1.15; font-weight: 800; letter-spacing: -.02em; }
+  .latin { font: 700 10.5px/1.2 "Segoe UI", sans-serif; letter-spacing: .11em; color: #6e8199; }
+  .card.recommended h2 { color: #1646B8; }
+  .desc { margin: 10px 2px 0; min-height: 75px; font-size: 14.5px; line-height: 1.72; color: #475b73; letter-spacing: .005em; text-align: justify; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 13px 2px 0; }
+  .tag {
+    display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 8px;
+    background: var(--tint); color: var(--tint-ink); font-size: 11.5px; line-height: 1; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  }
+  .sizes { margin-top: auto; padding-top: 18px; }
+  .sizes-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 2px 8px; color: #61748d; font-size: 11.5px; font-weight: 700; letter-spacing: .035em; }
+  .sizes-head .dims { font: 700 10px/1 "Segoe UI", sans-serif; letter-spacing: .07em; color: #8293a9; }
+  .strip { height: 58px; display: flex; align-items: center; gap: 13px; padding: 0 12px; border-radius: 13px; }
+  .strip.light { background: #f6f9fc; border: 1px solid #e5edf5; }
+  .strip.dark { background: #111a2c; border: 1px solid #1e2d46; margin-top: 8px; box-shadow: inset 0 1px 0 rgba(255,255,255,.04); }
+  .strip-label { flex: none; width: 24px; font-size: 11px; line-height: 1; font-weight: 700; letter-spacing: .02em; }
+  .strip.light .strip-label { color: #6f8299; }
+  .strip.dark .strip-label { color: #93a6c0; }
+  .strip img { display: block; flex: none; }
+  .footer {
+    position: relative; margin-top: auto; display: flex; align-items: center; justify-content: space-between;
+    padding-top: 21px; border-top: 1px solid rgba(131,153,180,.3); color: #5e738c; font-size: 13px; line-height: 1.5;
+  }
+  .stage { display: flex; align-items: center; gap: 10px; letter-spacing: .015em; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #2563EB; box-shadow: 0 0 0 4px rgba(37,99,235,.13); }
+  .stage b { color: #2b4565; font-weight: 700; }
+  .sign { font: 700 10.5px/1 "Segoe UI", sans-serif; letter-spacing: .17em; color: #7388a1; }
+</style>
+</head>
+<body>
+  <main class="board">
+    <div class="topbar">
+      <div class="brand">
+        <span class="brandmark">W</span>
+        <span class="brandname">WinWebDAV</span>
+        <span class="brandslash">/</span>
+        <span class="brandsub">ICON EXPLORATION</span>
+      </div>
+      <span class="edition">视觉提案 · 5 种风格 · 待选定</span>
+    </div>
+    <header class="hero">
+      <div>
+        <h1>把云端，<span class="accent">画成一块盘。</span></h1>
+        <p class="subtitle"><b>WinWebDAV 图标风格提案</b>　同一个产品故事，五种不同的第一眼。</p>
+      </div>
+      <div class="hero-note">
+        <div class="big">远程的云，本地的盘。</div>
+        <div class="small">ONE STORY · FIVE VISUAL LANGUAGES</div>
+      </div>
+    </header>
+    <section class="cards">
+      <article class="card recommended" style="--tint:#EAF2FF;--tint-ink:#1D4ED8;--accent:#2563EB">
+        <div class="well">
+          <span class="index">01</span>
+          <span class="pick">★ 编辑推荐</span>
+          <img class="icon" src="preview/01-yunqi-fluent.png" width="512" height="512" alt="云栖蓝图标">
+        </div>
+        <div class="title-row">
+          <h2>云栖蓝</h2><span class="latin">YUNQI · FLUENT</span>
+        </div>
+        <p class="desc">品牌蓝渐变托起洁白云朵与立体盘体，柔和投影搭配薄荷绿状态灯，像原生系统图标一样自然。</p>
+        <div class="tags"><span class="tag">Fluent 渐变</span><span class="tag">柔和立体</span></div>
+        <div class="sizes">
+          <div class="sizes-head"><span>小尺寸实拍</span><span class="dims">16 · 24 · 32 · 48 px</span></div>
+          <div class="strip light"><span class="strip-label">浅底</span><img src="preview/thumbs/01-yunqi-fluent-16.png" width="16" height="16" alt="云栖蓝 16像素"><img src="preview/thumbs/01-yunqi-fluent-24.png" width="24" height="24" alt="云栖蓝 24像素"><img src="preview/thumbs/01-yunqi-fluent-32.png" width="32" height="32" alt="云栖蓝 32像素"><img src="preview/thumbs/01-yunqi-fluent-48.png" width="48" height="48" alt="云栖蓝 48像素"></div>
+          <div class="strip dark"><span class="strip-label">深底</span><img src="preview/thumbs/01-yunqi-fluent-16.png" width="16" height="16" alt=""><img src="preview/thumbs/01-yunqi-fluent-24.png" width="24" height="24" alt=""><img src="preview/thumbs/01-yunqi-fluent-32.png" width="32" height="32" alt=""><img src="preview/thumbs/01-yunqi-fluent-48.png" width="48" height="48" alt=""></div>
+        </div>
+      </article>
+      <article class="card" style="--tint:#EDF4FF;--tint-ink:#1E40AF;--accent:#2563EB">
+        <div class="well">
+          <span class="index">02</span>
+
+          <img class="icon" src="preview/02-frostline-minimal.png" width="512" height="512" alt="霜蓝线稿图标">
+        </div>
+        <div class="title-row">
+          <h2>霜蓝线稿</h2><span class="latin">MINIMAL LINE</span>
+        </div>
+        <p class="desc">瓷白底上的蓝墨描边，让云与盘在一笔线稿里呼吸；两点暖橙像状态灯，也像清晨的太阳。</p>
+        <div class="tags"><span class="tag">极简线稿</span><span class="tag">留白轻盈</span></div>
+        <div class="sizes">
+          <div class="sizes-head"><span>小尺寸实拍</span><span class="dims">16 · 24 · 32 · 48 px</span></div>
+          <div class="strip light"><span class="strip-label">浅底</span><img src="preview/thumbs/02-frostline-minimal-16.png" width="16" height="16" alt="霜蓝线稿 16像素"><img src="preview/thumbs/02-frostline-minimal-24.png" width="24" height="24" alt="霜蓝线稿 24像素"><img src="preview/thumbs/02-frostline-minimal-32.png" width="32" height="32" alt="霜蓝线稿 32像素"><img src="preview/thumbs/02-frostline-minimal-48.png" width="48" height="48" alt="霜蓝线稿 48像素"></div>
+          <div class="strip dark"><span class="strip-label">深底</span><img src="preview/thumbs/02-frostline-minimal-16.png" width="16" height="16" alt=""><img src="preview/thumbs/02-frostline-minimal-24.png" width="24" height="24" alt=""><img src="preview/thumbs/02-frostline-minimal-32.png" width="32" height="32" alt=""><img src="preview/thumbs/02-frostline-minimal-48.png" width="48" height="48" alt=""></div>
+        </div>
+      </article>
+      <article class="card" style="--tint:#FFF5D6;--tint-ink:#8A5A00;--accent:#D4940A">
+        <div class="well">
+          <span class="index">03</span>
+
+          <img class="icon" src="preview/03-sunblock-flat.png" width="512" height="512" alt="日光积木图标">
+        </div>
+        <div class="title-row">
+          <h2>日光积木</h2><span class="latin">SUNBLOCK · FLAT</span>
+        </div>
+        <p class="desc">柠檬黄底、粗墨线与大色块，把云朵和磁盘画成放大版贴纸；热情、活泼，是最有表情的一款。</p>
+        <div class="tags"><span class="tag">扁平贴纸</span><span class="tag">暖黄撞色</span></div>
+        <div class="sizes">
+          <div class="sizes-head"><span>小尺寸实拍</span><span class="dims">16 · 24 · 32 · 48 px</span></div>
+          <div class="strip light"><span class="strip-label">浅底</span><img src="preview/thumbs/03-sunblock-flat-16.png" width="16" height="16" alt="日光积木 16像素"><img src="preview/thumbs/03-sunblock-flat-24.png" width="24" height="24" alt="日光积木 24像素"><img src="preview/thumbs/03-sunblock-flat-32.png" width="32" height="32" alt="日光积木 32像素"><img src="preview/thumbs/03-sunblock-flat-48.png" width="48" height="48" alt="日光积木 48像素"></div>
+          <div class="strip dark"><span class="strip-label">深底</span><img src="preview/thumbs/03-sunblock-flat-16.png" width="16" height="16" alt=""><img src="preview/thumbs/03-sunblock-flat-24.png" width="24" height="24" alt=""><img src="preview/thumbs/03-sunblock-flat-32.png" width="32" height="32" alt=""><img src="preview/thumbs/03-sunblock-flat-48.png" width="48" height="48" alt=""></div>
+        </div>
+      </article>
+      <article class="card" style="--tint:#E3F5FB;--tint-ink:#0E6780;--accent:#0891B2">
+        <div class="well">
+          <span class="index">04</span>
+
+          <img class="icon" src="preview/04-pixel-drive.png" width="512" height="512" alt="像素云盘图标">
+        </div>
+        <div class="title-row">
+          <h2>像素云盘</h2><span class="latin">PIXEL DRIVE</span>
+        </div>
+        <p class="desc">32×32 像素网格：冰蓝云朵、琥珀色磁盘与薄荷绿灯点，像一张来自 90 年代桌面上的软盘标签。</p>
+        <div class="tags"><span class="tag">复古像素</span><span class="tag">32×32 网格</span></div>
+        <div class="sizes">
+          <div class="sizes-head"><span>小尺寸实拍</span><span class="dims">16 · 24 · 32 · 48 px</span></div>
+          <div class="strip light"><span class="strip-label">浅底</span><img src="preview/thumbs/04-pixel-drive-16.png" width="16" height="16" alt="像素云盘 16像素"><img src="preview/thumbs/04-pixel-drive-24.png" width="24" height="24" alt="像素云盘 24像素"><img src="preview/thumbs/04-pixel-drive-32.png" width="32" height="32" alt="像素云盘 32像素"><img src="preview/thumbs/04-pixel-drive-48.png" width="48" height="48" alt="像素云盘 48像素"></div>
+          <div class="strip dark"><span class="strip-label">深底</span><img src="preview/thumbs/04-pixel-drive-16.png" width="16" height="16" alt=""><img src="preview/thumbs/04-pixel-drive-24.png" width="24" height="24" alt=""><img src="preview/thumbs/04-pixel-drive-32.png" width="32" height="32" alt=""><img src="preview/thumbs/04-pixel-drive-48.png" width="48" height="48" alt=""></div>
+        </div>
+      </article>
+      <article class="card" style="--tint:#FCE9F5;--tint-ink:#9D246C;--accent:#D946A2">
+        <div class="well">
+          <span class="index">05</span>
+
+          <img class="icon" src="preview/05-midnight-neon.png" width="512" height="512" alt="午夜霓虹图标">
+        </div>
+        <div class="title-row">
+          <h2>午夜霓虹</h2><span class="latin">MIDNIGHT NEON</span>
+        </div>
+        <p class="desc">石墨暗夜里的霓虹灯管，青色云与玫红盘在光晕里相遇；一点琥珀色亮起，是整套提案里最酷的一款。</p>
+        <div class="tags"><span class="tag">暗夜霓虹</span><span class="tag">青粉光晕</span></div>
+        <div class="sizes">
+          <div class="sizes-head"><span>小尺寸实拍</span><span class="dims">16 · 24 · 32 · 48 px</span></div>
+          <div class="strip light"><span class="strip-label">浅底</span><img src="preview/thumbs/05-midnight-neon-16.png" width="16" height="16" alt="午夜霓虹 16像素"><img src="preview/thumbs/05-midnight-neon-24.png" width="24" height="24" alt="午夜霓虹 24像素"><img src="preview/thumbs/05-midnight-neon-32.png" width="32" height="32" alt="午夜霓虹 32像素"><img src="preview/thumbs/05-midnight-neon-48.png" width="48" height="48" alt="午夜霓虹 48像素"></div>
+          <div class="strip dark"><span class="strip-label">深底</span><img src="preview/thumbs/05-midnight-neon-16.png" width="16" height="16" alt=""><img src="preview/thumbs/05-midnight-neon-24.png" width="24" height="24" alt=""><img src="preview/thumbs/05-midnight-neon-32.png" width="32" height="32" alt=""><img src="preview/thumbs/05-midnight-neon-48.png" width="48" height="48" alt=""></div>
+        </div>
+      </article>
+    </section>
+    <footer class="footer">
+      <div class="stage"><span class="dot"></span><span><b>提案阶段</b>　当前仅展示候选图标，尚未应用到程序、托盘或安装器。</span></div>
+      <div class="sign">WINWEBDAV · ICON STUDY · 01—05</div>
+    </footer>
+  </main>
+</body>
+</html>

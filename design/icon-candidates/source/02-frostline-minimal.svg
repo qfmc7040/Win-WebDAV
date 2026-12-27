@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>WinWebDAV 图标候选 02 · 霜蓝线稿 Minimal Line</title>
+  <defs>
+    <linearGradient id="porcelain" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#F7FAFF"/>
+      <stop offset="1" stop-color="#E4EFFF"/>
+    </linearGradient>
+    <linearGradient id="porcelainRim" x1="60" y1="24" x2="452" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#C9DDF8"/>
+      <stop offset="1" stop-color="#B5D1F6"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="118" y1="102" x2="396" y2="306" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#173EA8"/>
+      <stop offset="0.5" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#0A9ADF"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.4" r="0.56">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="1" stop-color="#DCEBFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#porcelain)"/>
+  <ellipse cx="256" cy="206" rx="210" ry="182" fill="url(#halo)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="110.5" fill="none" stroke="url(#porcelainRim)" stroke-width="3"/>
+  <g transform="translate(97.6 40.5) scale(13.2)" fill="#FFFFFF" fill-opacity="0.78" stroke="url(#ink)" stroke-width="1.7424" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+  </g>
+  <circle cx="400" cy="128" r="13" fill="#FB923C"/>
+  <circle cx="396.5" cy="124.5" r="3.5" fill="#FFF7ED" opacity="0.8"/>
+  <rect x="120" y="340" width="272" height="76" rx="30" fill="#FFFFFF" fill-opacity="0.62" stroke="url(#ink)" stroke-width="23"/>
+  <path d="M164 378H284" fill="none" stroke="#2563EB" stroke-width="17" stroke-linecap="round"/>
+  <circle cx="350" cy="378" r="12" fill="#FB923C"/>
+  <circle cx="346.5" cy="374.5" r="3.2" fill="#FFF7ED" opacity="0.82"/>
+</svg>

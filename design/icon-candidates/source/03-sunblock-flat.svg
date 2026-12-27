@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>WinWebDAV 图标候选 03 · 日光积木 Flat Sticker</title>
+  <defs>
+    <clipPath id="sunTile"><rect x="16" y="16" width="480" height="480" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#sunTile)">
+    <rect x="16" y="16" width="480" height="480" fill="#FFD447"/>
+    <circle cx="438" cy="82" r="158" fill="#FFE27A"/>
+    <circle cx="66" cy="486" r="176" fill="#FFC235"/>
+  </g>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="none" stroke="#10233F" stroke-width="18"/>
+  <g transform="translate(76 20) scale(15)" fill="#FFFDF5" stroke="#10233F" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+  </g>
+  <g>
+    <rect x="112" y="344" width="288" height="86" rx="30" fill="#2563EB" stroke="#10233F" stroke-width="18"/>
+    <path d="M140 366H372" fill="none" stroke="#60A5FA" stroke-width="8" stroke-linecap="round"/>
+    <rect x="152" y="382" width="126" height="16" rx="8" fill="#10233F"/>
+    <circle cx="350" cy="390" r="12" fill="#FF7A59"/>
+    <circle cx="350" cy="390" r="4.5" fill="#FFE4D6"/>
+  </g>
+</svg>

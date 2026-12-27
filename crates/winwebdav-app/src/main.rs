@@ -10,6 +10,8 @@ mod about;
 mod app;
 mod autostart;
 mod close_policy;
+mod i18n;
+mod icon;
 mod jobs;
 mod layout;
 mod license;
@@ -29,6 +31,6 @@ fn main() {
     match std::panic::catch_unwind(ui::run_gui) {
         Ok(Ok(())) => {}
         Ok(Err(message)) => ui::show_fatal_error(&message),
-        Err(_) => ui::show_fatal_error("WinWebDAV 启动时发生内部错误，无法继续。请重新启动应用。"),
+        Err(_) => ui::show_fatal_error(i18n::t("app.fatal_internal")),
     }
 }

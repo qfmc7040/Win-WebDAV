@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>WinWebDAV 图标候选 01 · 云栖蓝 Fluent</title>
+  <defs>
+    <linearGradient id="tile" x1="36" y1="20" x2="476" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1847D1"/>
+      <stop offset="0.46" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#0BA5EC"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="0.24" cy="0.12" r="0.78">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aquaGlow" cx="0.82" cy="0.9" r="0.64">
+      <stop offset="0" stop-color="#67E8F9" stop-opacity="0.42"/>
+      <stop offset="0.6" stop-color="#67E8F9" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#67E8F9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="256" y1="16" x2="256" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="0.42" stop-color="#FFFFFF" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.22"/>
+    </linearGradient>
+    <clipPath id="tileClip"><rect x="16" y="16" width="480" height="480" rx="112"/></clipPath>
+    <linearGradient id="cloudFill" x1="256" y1="84" x2="256" y2="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.52" stop-color="#F9FCFF"/>
+      <stop offset="1" stop-color="#D8EBFF"/>
+    </linearGradient>
+    <linearGradient id="driveTop" x1="256" y1="298" x2="256" y2="388" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#F5FAFF"/>
+      <stop offset="1" stop-color="#D9EBFF"/>
+    </linearGradient>
+    <linearGradient id="driveSide" x1="256" y1="388" x2="256" y2="432" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#CBDFFF"/>
+      <stop offset="0.38" stop-color="#AED0FF"/>
+      <stop offset="1" stop-color="#8DBCFF"/>
+    </linearGradient>
+    <filter id="cloudShadow" x="-25%" y="-30%" width="150%" height="190%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="15" stdDeviation="15" flood-color="#08297D" flood-opacity="0.42"/>
+    </filter>
+    <filter id="driveShadow" x="-25%" y="-35%" width="150%" height="190%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="16" stdDeviation="14" flood-color="#08297D" flood-opacity="0.4"/>
+    </filter>
+    <filter id="softBlur" x="-30%" y="-150%" width="160%" height="400%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <clipPath id="faceClip"><rect x="108" y="298" width="296" height="90" rx="38"/></clipPath>
+  </defs>
+  <g clip-path="url(#tileClip)">
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#tile)"/>
+    <rect x="16" y="16" width="480" height="480" fill="url(#aquaGlow)"/>
+    <rect x="16" y="16" width="480" height="480" fill="url(#topGlow)"/>
+    <path d="M-20 438 C118 350 212 496 358 430 C424 400 482 394 540 408 L540 520 L-20 520 Z" fill="#FFFFFF" opacity="0.055"/>
+    <rect x="17.5" y="17.5" width="477" height="477" rx="110.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  </g>
+  <g filter="url(#cloudShadow)" fill="url(#cloudFill)">
+    <circle cx="158" cy="200" r="56"/>
+    <circle cx="248" cy="168" r="84"/>
+    <circle cx="330" cy="190" r="66"/>
+    <rect x="102" y="196" width="308" height="92" rx="46"/>
+  </g>
+  <g filter="url(#driveShadow)">
+    <rect x="108" y="320" width="296" height="112" rx="38" fill="url(#driveSide)"/>
+    <rect x="108" y="298" width="296" height="90" rx="38" fill="url(#driveTop)"/>
+    <g clip-path="url(#faceClip)">
+      <ellipse cx="254" cy="310" rx="124" ry="17" fill="#2F7BF6" opacity="0.24" filter="url(#softBlur)"/>
+    </g>
+    <rect x="108" y="298" width="296" height="90" rx="38" fill="none" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="2.5"/>
+    <rect x="154" y="397" width="124" height="12" rx="6" fill="#1D4ED8" opacity="0.3"/>
+    <circle cx="360" cy="403" r="9" fill="#0EA77C"/>
+    <circle cx="360" cy="403" r="6.5" fill="#5EEAD4"/>
+    <circle cx="358" cy="401" r="2" fill="#FFFFFF" opacity="0.82"/>
+  </g>
+</svg>

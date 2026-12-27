@@ -1,4 +1,4 @@
-//! 纯函数：把后台结果组装成可直接显示的中文状态消息。
+//! 纯函数：把后台结果组装成可直接显示的当前语言状态消息（文本来自 i18n 资源）。
 //!
 //! 所有来自 core 或系统返回的动态文本都先经 sanitize_inline 处理，避免控制字符破坏多行状态区；
 //! 密码明文从不进入这些消息。
@@ -8,6 +8,7 @@ use winwebdav_core::{
     UnmountOutcomeV2, WinFspAvailability, WinFspUnavailableReason,
 };
 
+use crate::i18n::{self, t, tf};
 use crate::jobs::{ConnectSuccess, PersistOutcome, SaveSuccess};
 use crate::model::{StatusLevel, StatusUpdate};
 use crate::remount::{AutoRemountOutcome, AutoRemountReport};
@@ -15,7 +16,7 @@ use crate::settings::{CloseAction, MountModeSetting, SaveError, SettingsError};
 use crate::util::sanitize_inline;
 
 fn core_msg(error: &CoreError) -> String {
-    sanitize_inline(&error.message)
+    sanitize_inline(&i18n::core_error_text(error))
 }
 
 fn profile_label(name: &str) -> String {
@@ -30,40 +31,52 @@ pub fn format_refresh(
     match (drives, profiles) {
         (Ok(drives), Ok(profiles)) => {
             let drive_text = if drives.is_empty() {
-                "当前没有已连接的网络驱动器".to_owned()
+                t("msg.refresh.drives_none").to_owned()
             } else {
-                format!("发现 {} 个已连接的网络驱动器", drives.len())
+                tf(
+                    "msg.refresh.drives_some",
+                    &[("count", &drives.len().to_string())],
+                )
             };
             StatusUpdate::new(
                 StatusLevel::Normal,
-                format!(
-                    "列表已刷新：{drive_text}；已保存配置 {} 个。",
-                    profiles.len()
+                tf(
+                    "msg.refresh.ok",
+                    &[
+                        ("drives", &drive_text),
+                        ("profiles", &profiles.len().to_string()),
+                    ],
                 ),
             )
         }
         (Err(drive_error), Ok(profiles)) => StatusUpdate::new(
             StatusLevel::Error,
-            format!(
-                "刷新网络驱动器失败：{}\n已保存配置 {} 个。",
-                core_msg(drive_error),
-                profiles.len()
+            tf(
+                "msg.refresh.drive_error",
+                &[
+                    ("error", &core_msg(drive_error)),
+                    ("profiles", &profiles.len().to_string()),
+                ],
             ),
         ),
         (Ok(drives), Err(profile_error)) => StatusUpdate::new(
             StatusLevel::Error,
-            format!(
-                "已刷新网络驱动器（{} 个），但读取已保存配置失败：{}",
-                drives.len(),
-                core_msg(profile_error)
+            tf(
+                "msg.refresh.profile_error",
+                &[
+                    ("count", &drives.len().to_string()),
+                    ("error", &core_msg(profile_error)),
+                ],
             ),
         ),
         (Err(drive_error), Err(profile_error)) => StatusUpdate::new(
             StatusLevel::Error,
-            format!(
-                "刷新失败：\n网络驱动器：{}\n已保存配置：{}",
-                core_msg(drive_error),
-                core_msg(profile_error)
+            tf(
+                "msg.refresh.both_error",
+                &[
+                    ("drives", &core_msg(drive_error)),
+                    ("profiles", &core_msg(profile_error)),
+                ],
             ),
         ),
     }
@@ -75,35 +88,39 @@ pub fn format_winfsp_status(
     selected: MountModeSetting,
 ) -> String {
     match availability {
-        WinFspAvailability::Available { version } => {
-            format!("WinFsp 运行时：可用（版本 {}）。", sanitize_inline(version))
-        }
+        WinFspAvailability::Available { version } => tf(
+            "msg.winfsp.available",
+            &[("version", &sanitize_inline(version))],
+        ),
         WinFspAvailability::Unavailable { reason } => {
             let detail = match reason {
-                WinFspUnavailableReason::NotInstalled => "未安装官方 WinFsp 2.2".to_owned(),
-                WinFspUnavailableReason::UnsupportedVersion { found } => format!(
-                    "版本不兼容（检测到 {}，需要官方 2.2）",
-                    sanitize_inline(found)
+                WinFspUnavailableReason::NotInstalled => t("msg.winfsp.not_installed").to_owned(),
+                WinFspUnavailableReason::UnsupportedVersion { found } => tf(
+                    "msg.winfsp.unsupported_version",
+                    &[("found", &sanitize_inline(found))],
                 ),
-                WinFspUnavailableReason::LoadFailed { .. } => "运行时加载失败".to_owned(),
+                WinFspUnavailableReason::LoadFailed { .. } => {
+                    t("msg.winfsp.load_failed").to_owned()
+                }
             };
             let hint = if selected == MountModeSetting::WinFsp {
-                "当前选择应用内虚拟盘（WinFsp）：连接将明确报错并提示安装 WinFsp 2.2 后重试，或由您显式切换为 WebClient 兼容模式；不会自动回退。"
+                t("msg.winfsp.hint_winfsp")
             } else {
-                "当前已显式选择 WebClient 兼容模式，仍可正常使用 WebClient 路径；应用不会自动切换模式。"
+                t("msg.winfsp.hint_webclient")
             };
-            format!("WinFsp 运行时：不可用（{detail}）。{hint}")
+            tf(
+                "msg.winfsp.unavailable",
+                &[("detail", &detail), ("hint", hint)],
+            )
         }
     }
 }
 
 /// 挂载失败状态（包括 core 边界判定返回 INSECURE_HTTP_NOT_ALLOWED 时的重试提示）。
 pub fn format_connect_failure(error: &CoreError) -> StatusUpdate {
-    let mut text = format!("连接失败：{}", core_msg(error));
+    let mut text = tf("msg.connect.failed", &[("error", &core_msg(error))]);
     if error.code == ErrorCode::InsecureHttpNotAllowed {
-        text.push_str(
-            "\n该地址使用明文 HTTP。若确认要继续，请再次点击“连接”并在风险确认中选择“是”。",
-        );
+        text.push_str(t("msg.connect.http_retry_hint"));
     }
     StatusUpdate::new(StatusLevel::Error, text)
 }
@@ -114,32 +131,37 @@ pub fn format_connect_success(success: &ConnectSuccess) -> StatusUpdate {
     let mut warning = false;
 
     let mode = success.outcome.mode;
-    lines.push(format!(
-        "已连接到 {}：{}。",
-        success.outcome.drive,
-        sanitize_inline(&success.outcome.url)
+    lines.push(tf(
+        "msg.connect.success",
+        &[
+            ("drive", &success.outcome.drive.to_string()),
+            ("url", &sanitize_inline(&success.outcome.url)),
+        ],
     ));
-    lines.push(format!("挂载方式：{}。", mode.display_name()));
-    // 容量始终使用 CapacityReport::display_text()：Known 为真实配额快照，Unknown 为明确未知文案。
-    lines.push(format!("{}。", success.outcome.capacity.display_text()));
+    lines.push(tf(
+        "msg.connect.mode",
+        &[("mode", i18n::mount_mode_name(mode))],
+    ));
+    // 容量始终来自 CapacityReport：Known 为真实配额快照，Unknown 为当前语言的明确未知文案。
+    lines.push(tf(
+        "msg.capacity.sentence",
+        &[("capacity", &i18n::capacity_text(success.outcome.capacity))],
+    ));
     match mode {
         MountMode::WinFsp => {
             if !success.outcome.capacity.is_known() {
-                lines.push(
-                    "提示：容量未知时资源管理器可能不显示容量条或显示 0 字节，那不是网盘真实容量；本应用不会用本地盘容量或占位值冒充。"
-                        .to_owned(),
-                );
+                lines.push(t("msg.connect.capacity_unknown_hint").to_owned());
             }
         }
         MountMode::WebClient => {
-            lines.push(format!(
-                "已在资源管理器“网络位置”中创建入口：WinWebDAV ({})。",
-                success.outcome.drive.as_char()
+            lines.push(tf(
+                "msg.connect.webclient_location",
+                &[("drive", &success.outcome.drive.as_char().to_string())],
             ));
         }
     }
     if success.used_saved_password {
-        lines.push("已使用所选配置中保存的密码（不会显示明文）。".to_owned());
+        lines.push(t("msg.connect.used_saved_password").to_owned());
     }
 
     let http_risky = success.confirmed_http
@@ -150,61 +172,61 @@ pub fn format_connect_success(success: &ConnectSuccess) -> StatusUpdate {
             .any(|warning| matches!(warning, MountWarning::InsecureHttp));
     if http_risky {
         warning = true;
-        let text = if mode == MountMode::WebClient {
-            "警告：当前使用明文 HTTP，用户名、密码与传输内容可能被窃听，且可能受系统策略限制；建议改用 HTTPS。"
+        let key = if mode == MountMode::WebClient {
+            "msg.connect.http_warning_webclient"
         } else {
-            "警告：当前使用明文 HTTP，用户名、密码与传输内容可能被窃听；建议改用 HTTPS。"
+            "msg.connect.http_warning"
         };
-        lines.push(text.to_owned());
+        lines.push(t(key).to_owned());
     }
 
     match &success.persistence {
         PersistOutcome::NotRequested => {}
         PersistOutcome::Stored => {
             if let Some(saved) = &success.saved_profile {
-                lines.push(format!(
-                    "配置“{}”已保存，密码已使用当前用户 DPAPI 加密保存。",
-                    profile_label(&saved.name)
+                lines.push(tf(
+                    "msg.connect.profile_saved_with_password",
+                    &[("name", &profile_label(&saved.name))],
                 ));
             } else {
-                lines.push("新输入的密码已使用当前用户 DPAPI 加密保存。".to_owned());
+                lines.push(t("msg.password.new_saved").to_owned());
             }
         }
         PersistOutcome::KeptExisting => {
-            lines.push("密码框留空，继续使用该配置已保存的密码。".to_owned());
+            lines.push(t("msg.password.kept_existing").to_owned());
         }
         PersistOutcome::NoPasswordProvided => {
             warning = true;
-            lines.push("已挂载，但未保存密码：密码框为空，请输入密码后再保存配置。".to_owned());
+            lines.push(t("msg.connect.saved_without_password").to_owned());
         }
         PersistOutcome::StoreFailed(error) => {
             warning = true;
-            lines.push(format!(
-                "已挂载，但保存密码失败：{}。可检查后点击“保存配置”重试。",
-                core_msg(error)
+            lines.push(tf(
+                "msg.connect.save_password_failed",
+                &[("error", &core_msg(error))],
             ));
         }
         PersistOutcome::ConfigSaveFailed(error) => {
             warning = true;
-            lines.push(format!(
-                "已挂载，但保存配置失败，密码未保存：{}。请检查配置名称后点击“保存配置”重试。",
-                core_msg(error)
+            lines.push(tf(
+                "msg.connect.save_config_failed",
+                &[("error", &core_msg(error))],
             ));
         }
         PersistOutcome::Forgotten {
             error: Some(error), ..
         } => {
             warning = true;
-            lines.push(format!(
-                "已挂载，但清除此前保存的密码失败：{}。",
-                core_msg(error)
+            lines.push(tf(
+                "msg.connect.forget_failed",
+                &[("error", &core_msg(error))],
             ));
         }
         PersistOutcome::Forgotten {
             error: None,
             had_saved_password: true,
         } => {
-            lines.push("已挂载，并按当前设置清除了所选配置之前保存的密码。".to_owned());
+            lines.push(t("msg.connect.forgot_old_password").to_owned());
         }
         PersistOutcome::Forgotten {
             error: None,
@@ -214,14 +236,17 @@ pub fn format_connect_success(success: &ConnectSuccess) -> StatusUpdate {
 
     if let Err(error) = &success.drives {
         warning = true;
-        lines.push(format!(
-            "已挂载，但刷新网络驱动器列表失败：{}。",
-            core_msg(error)
+        lines.push(tf(
+            "msg.connect.refresh_drives_failed",
+            &[("error", &core_msg(error))],
         ));
     }
     if let Err(error) = &success.profiles {
         warning = true;
-        lines.push(format!("刷新已保存配置列表失败：{}。", core_msg(error)));
+        lines.push(tf(
+            "msg.connect.refresh_profiles_failed",
+            &[("error", &core_msg(error))],
+        ));
     }
 
     let level = if warning {
@@ -234,58 +259,61 @@ pub fn format_connect_success(success: &ConnectSuccess) -> StatusUpdate {
 
 /// 显式保存配置的结果状态（配置与密码是两个可分别报告的步骤）。
 pub fn format_save_success(success: &SaveSuccess) -> StatusUpdate {
-    let mut lines = vec![format!(
-        "配置“{}”已保存。",
-        profile_label(&success.profile.name)
+    let mut lines = vec![tf(
+        "msg.save.profile_saved",
+        &[("name", &profile_label(&success.profile.name))],
     )];
     let mut warning = false;
 
     match &success.persistence {
         PersistOutcome::NotRequested => {}
         PersistOutcome::Stored => {
-            lines.push("密码已使用当前用户 DPAPI 加密保存。".to_owned());
+            lines.push(t("msg.save.password_saved").to_owned());
         }
         PersistOutcome::KeptExisting => {
-            lines.push("密码框留空，继续使用该配置已保存的密码。".to_owned());
+            lines.push(t("msg.password.kept_existing").to_owned());
         }
         PersistOutcome::NoPasswordProvided => {
             warning = true;
-            lines.push("未保存密码：请输入密码后再保存，或取消勾选“记住密码”。".to_owned());
+            lines.push(t("msg.save.no_password_hint").to_owned());
         }
         PersistOutcome::StoreFailed(error) => {
             warning = true;
-            lines.push(format!(
-                "但保存密码失败：{}。可检查后点击“保存配置”重试。",
-                core_msg(error)
+            lines.push(tf(
+                "msg.save.password_failed",
+                &[("error", &core_msg(error))],
             ));
         }
         PersistOutcome::ConfigSaveFailed(error) => {
             warning = true;
-            lines.push(format!("保存未完成：{}。", core_msg(error)));
+            lines.push(tf("msg.save.incomplete", &[("error", &core_msg(error))]));
         }
         PersistOutcome::Forgotten {
             error: Some(error), ..
         } => {
             warning = true;
-            lines.push(format!("但清除此前保存的密码失败：{}。", core_msg(error)));
+            lines.push(tf("msg.save.forget_failed", &[("error", &core_msg(error))]));
         }
         PersistOutcome::Forgotten {
             error: None,
             had_saved_password: true,
         } => {
-            lines.push("已按当前设置清除此前保存的密码；当前未保存密码。".to_owned());
+            lines.push(t("msg.save.forgot_old_password").to_owned());
         }
         PersistOutcome::Forgotten {
             error: None,
             had_saved_password: false,
         } => {
-            lines.push("当前未保存密码。".to_owned());
+            lines.push(t("msg.save.no_password").to_owned());
         }
     }
 
     if let Err(error) = &success.profiles {
         warning = true;
-        lines.push(format!("已保存配置列表刷新失败：{}。", core_msg(error)));
+        lines.push(tf(
+            "msg.save.refresh_profiles_failed",
+            &[("error", &core_msg(error))],
+        ));
     }
 
     let level = if warning {
@@ -301,14 +329,14 @@ pub fn format_delete_success(
     name: &str,
     profiles: &CoreResult<Vec<ConnectionProfile>>,
 ) -> StatusUpdate {
-    let mut lines = vec![format!(
-        "已删除配置“{}”及其已保存的密码。",
-        profile_label(name)
-    )];
+    let mut lines = vec![tf("msg.delete.success", &[("name", &profile_label(name))])];
     let mut warning = false;
     if let Err(error) = profiles {
         warning = true;
-        lines.push(format!("但刷新已保存配置列表失败：{}。", core_msg(error)));
+        lines.push(tf(
+            "msg.delete.refresh_failed",
+            &[("error", &core_msg(error))],
+        ));
     }
     let level = if warning {
         StatusLevel::Warning
@@ -322,7 +350,7 @@ pub fn format_delete_success(
 pub fn format_delete_failure(error: &CoreError) -> StatusUpdate {
     StatusUpdate::new(
         StatusLevel::Error,
-        format!("删除配置失败：{}", core_msg(error)),
+        tf("msg.delete.failed", &[("error", &core_msg(error))]),
     )
 }
 
@@ -333,11 +361,17 @@ pub fn format_unmount(
 ) -> StatusUpdate {
     match outcome {
         Ok(done) => {
-            let mut lines = vec![format!("已断开 {}。", done.drive)];
+            let mut lines = vec![tf(
+                "msg.unmount.success",
+                &[("drive", &done.drive.to_string())],
+            )];
             let mut warning = false;
             if let Err(error) = drives {
                 warning = true;
-                lines.push(format!("但刷新网络驱动器列表失败：{}。", core_msg(error)));
+                lines.push(tf(
+                    "msg.unmount.refresh_failed",
+                    &[("error", &core_msg(error))],
+                ));
             }
             let level = if warning {
                 StatusLevel::Warning
@@ -347,11 +381,11 @@ pub fn format_unmount(
             StatusUpdate::new(level, lines.join("\n"))
         }
         Err(error) => {
-            let mut text = format!("断开失败：{}", core_msg(error));
+            let mut text = tf("msg.unmount.failed", &[("error", &core_msg(error))]);
             if let Err(list_error) = drives {
-                text.push_str(&format!(
-                    "\n刷新网络驱动器列表也失败：{}",
-                    core_msg(list_error)
+                text.push_str(&tf(
+                    "msg.unmount.refresh_also_failed",
+                    &[("error", &core_msg(list_error))],
                 ));
             }
             StatusUpdate::new(StatusLevel::Error, text)
@@ -363,64 +397,51 @@ pub fn format_unmount(
 pub fn format_init_failure(error: &CoreError) -> StatusUpdate {
     StatusUpdate::new(
         StatusLevel::Error,
-        format!(
-            "无法初始化核心服务：{}\n请检查用户配置目录（环境变量 APPDATA）后点击“刷新”重试。",
-            core_msg(error)
-        ),
+        tf("msg.init.failed", &[("error", &core_msg(error))]),
     )
 }
 
 /// 工作线程或其他内部意外失败。
 pub fn format_internal_failure() -> StatusUpdate {
-    StatusUpdate::new(
-        StatusLevel::Error,
-        "后台操作发生内部错误，已取消本次操作；请重试。",
-    )
+    StatusUpdate::new(StatusLevel::Error, t("msg.internal_failure"))
 }
 
 /// ui.json 损坏/非法：整份回退默认的非阻塞提示（不弹阻塞消息框，不暴露文件内容）。
 pub fn format_settings_invalid(error: SettingsError) -> StatusUpdate {
     StatusUpdate::new(
         StatusLevel::Warning,
-        format!(
-            "界面设置文件 ui.json 无效（{error}）：本次全部使用默认值（关闭时每次询问，不自动重挂任何盘符），不会自动覆盖原文件。可在托盘菜单选择“关闭时每次询问”保存合法的新设置。"
-        ),
+        tf("msg.settings.invalid", &[("error", &error.to_string())]),
     )
 }
 
 /// APPDATA 缺失/不可用：仅内存默认值且不可持久化的非阻塞提示。
 pub fn format_settings_unavailable() -> StatusUpdate {
-    StatusUpdate::new(
-        StatusLevel::Warning,
-        "无法访问界面设置目录（APPDATA 不可用）：本次使用内存默认值（关闭时每次询问），设置更改仅本次有效、退出后不保留。".to_owned(),
-    )
+    StatusUpdate::new(StatusLevel::Warning, t("msg.settings.unavailable"))
 }
 
 /// 勾选“记住我的选择”但原子保存失败：本次所选动作仍执行，内存回退每次询问。
 pub fn format_remember_save_failure(choice: CloseAction, error: &SaveError) -> StatusUpdate {
-    let consequence = match choice {
-        CloseAction::MinimizeToTray => "本次仍最小化到托盘；下次点击关闭将重新询问。",
-        CloseAction::Exit => "仍将尝试安全退出；下次点击关闭将重新询问。",
-        CloseAction::Ask => "本次仍按您的选择执行；下次点击关闭将重新询问。",
-    };
+    let consequence = t(match choice {
+        CloseAction::MinimizeToTray => "msg.remember.consequence.minimize",
+        CloseAction::Exit => "msg.remember.consequence.exit",
+        CloseAction::Ask => "msg.remember.consequence.ask",
+    });
     StatusUpdate::new(
         StatusLevel::Warning,
-        format!("无法保存关闭偏好（{error}）：{consequence}"),
+        tf(
+            "msg.remember.failure",
+            &[("error", &error.to_string()), ("consequence", consequence)],
+        ),
     )
 }
 
 /// 托盘菜单“关闭时每次询问”的结果提示；保存失败时如实说明下次启动可能仍用旧值。
 pub fn format_restore_ask(saved: Result<(), SaveError>) -> StatusUpdate {
     match saved {
-        Ok(()) => StatusUpdate::new(
-            StatusLevel::Info,
-            "已将关闭行为恢复为每次询问，并已保存到界面设置。",
-        ),
+        Ok(()) => StatusUpdate::new(StatusLevel::Info, t("msg.restore_ask.ok")),
         Err(error) => StatusUpdate::new(
             StatusLevel::Warning,
-            format!(
-                "已将本次关闭行为恢复为每次询问，但保存关闭偏好失败（{error}）；下次启动时可能仍按旧设置执行。"
-            ),
+            tf("msg.restore_ask.failed", &[("error", &error.to_string())]),
         ),
     }
 }
@@ -435,8 +456,11 @@ pub struct TrayNotice {
 
 fn outcome_label(name: Option<&str>) -> String {
     match name {
-        Some(name) => format!("“{}”", sanitize_inline(name)),
-        None => "配置".to_owned(),
+        Some(name) => tf(
+            "msg.remount.label.some",
+            &[("name", &sanitize_inline(name))],
+        ),
+        None => t("msg.remount.label.none").to_owned(),
     }
 }
 
@@ -455,27 +479,29 @@ pub fn format_auto_remount(
                 name, drive, mode, ..
             } => {
                 successes += 1;
-                details.push(format!(
-                    "已自动重挂{}到 {drive}（{}）。",
-                    outcome_label(Some(name)),
-                    mode.display_name()
+                details.push(tf(
+                    "msg.remount.success",
+                    &[
+                        ("label", &outcome_label(Some(name))),
+                        ("drive", &drive.to_string()),
+                        ("mode", mode.display_name()),
+                    ],
                 ));
             }
             AutoRemountOutcome::Removed { name, reason, .. } => {
                 removed += 1;
-                if record_warning.is_some() {
-                    details.push(format!(
-                        "已跳过{}：{}；但失效记录未能从 ui.json 清理。",
-                        outcome_label(name.as_deref()),
-                        reason.description()
-                    ));
+                let key = if record_warning.is_some() {
+                    "msg.remount.removed_stale_cleanup_failed"
                 } else {
-                    details.push(format!(
-                        "已跳过并清理{}的自动重挂记录：{}。",
-                        outcome_label(name.as_deref()),
-                        reason.description()
-                    ));
-                }
+                    "msg.remount.removed"
+                };
+                details.push(tf(
+                    key,
+                    &[
+                        ("label", &outcome_label(name.as_deref())),
+                        ("reason", reason.description()),
+                    ],
+                ));
             }
             AutoRemountOutcome::Failed {
                 name,
@@ -484,11 +510,13 @@ pub fn format_auto_remount(
                 ..
             } => {
                 failures += 1;
-                details.push(format!(
-                    "自动重挂{}失败（{}）：{}；记录已保留。",
-                    outcome_label(name.as_deref()),
-                    mode.display_name(),
-                    failure.summary()
+                details.push(tf(
+                    "msg.remount.failed_detail",
+                    &[
+                        ("label", &outcome_label(name.as_deref())),
+                        ("mode", mode.display_name()),
+                        ("failure", &failure.summary()),
+                    ],
                 ));
             }
         }
@@ -503,17 +531,37 @@ pub fn format_auto_remount(
         StatusLevel::Info
     };
     let header = if report.outcomes.is_empty() {
-        "自动重挂：没有需要处理的记录。".to_owned()
+        t("msg.remount.header.empty").to_owned()
     } else if failures > 0 {
-        format!(
-            "自动重挂结束：成功 {successes} 个，跳过并清理 {removed} 个，失败 {failures} 个（失败项已保留记录，本次不再重试）。"
+        tf(
+            "msg.remount.header.failures",
+            &[
+                ("successes", &successes.to_string()),
+                ("removed", &removed.to_string()),
+                ("failures", &failures.to_string()),
+            ],
         )
     } else if record_warning.is_some() {
-        format!("自动重挂结束：成功 {successes} 个，跳过 {removed} 个（失效记录清理未保存）。")
+        tf(
+            "msg.remount.header.record_warning",
+            &[
+                ("successes", &successes.to_string()),
+                ("removed", &removed.to_string()),
+            ],
+        )
     } else if removed > 0 {
-        format!("自动重挂结束：成功 {successes} 个，跳过并清理 {removed} 个。")
+        tf(
+            "msg.remount.header.removed",
+            &[
+                ("successes", &successes.to_string()),
+                ("removed", &removed.to_string()),
+            ],
+        )
     } else {
-        format!("自动重挂完成：成功 {successes} 个。")
+        tf(
+            "msg.remount.header.success",
+            &[("successes", &successes.to_string())],
+        )
     };
     let mut text = header;
     for detail in details {
@@ -542,30 +590,30 @@ pub fn auto_remount_notices(
                 failure,
                 ..
             } => notices.push(TrayNotice {
-                title: "自动重挂失败",
-                text: format!(
-                    "{}（{}）：{}",
-                    outcome_label(name.as_deref()),
-                    mode.display_name(),
-                    failure.summary()
+                title: t("msg.remount.notice.failed_title"),
+                text: tf(
+                    "msg.remount.notice.failed_text",
+                    &[
+                        ("label", &outcome_label(name.as_deref())),
+                        ("mode", mode.display_name()),
+                        ("summary", &failure.summary()),
+                    ],
                 ),
                 warning: true,
             }),
             AutoRemountOutcome::Removed { name, reason, .. } => notices.push(TrayNotice {
-                title: "自动重挂已跳过",
-                text: if removal_persisted {
-                    format!(
-                        "{}：{}。已从自动重挂记录移除。",
-                        outcome_label(name.as_deref()),
-                        reason.description()
-                    )
-                } else {
-                    format!(
-                        "{}：{}。但失效记录未能保存清理，下次登录可能仍会尝试处理它。",
-                        outcome_label(name.as_deref()),
-                        reason.description()
-                    )
-                },
+                title: t("msg.remount.notice.skipped_title"),
+                text: tf(
+                    if removal_persisted {
+                        "msg.remount.notice.removed"
+                    } else {
+                        "msg.remount.notice.removal_not_saved"
+                    },
+                    &[
+                        ("label", &outcome_label(name.as_deref())),
+                        ("reason", reason.description()),
+                    ],
+                ),
                 warning: !removal_persisted,
             }),
             AutoRemountOutcome::Success { .. } => {}
@@ -576,14 +624,17 @@ pub fn auto_remount_notices(
 
 /// 自动重挂记录原子保存失败时的非阻塞警告（不谎报已保存/已清理）。
 pub fn format_record_save_failure(removing: bool, error: &SaveError) -> StatusUpdate {
-    let consequence = if removing {
-        "未能移除失效的自动重挂记录，下次登录可能仍会尝试处理它。"
+    let consequence = t(if removing {
+        "msg.remount.record_failed.consequence.remove"
     } else {
-        "未能保存此配置的自动重挂记录，下次登录不会自动重挂它。"
-    };
+        "msg.remount.record_failed.consequence.save"
+    });
     StatusUpdate::new(
         StatusLevel::Warning,
-        format!("自动重挂记录保存失败（{error}）：{consequence}"),
+        tf(
+            "msg.remount.record_failed",
+            &[("error", &error.to_string()), ("consequence", consequence)],
+        ),
     )
 }
 

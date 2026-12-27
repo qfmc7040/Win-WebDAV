@@ -1362,6 +1362,8 @@ version = "0.12.2+winfsp-2.1"
 name = "winwebdav-app"
 version = "0.2.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "windows-sys 0.59.0",
  "winwebdav-core",
 ]

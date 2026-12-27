@@ -91,6 +91,8 @@ pub struct Layout {
     pub hint_connect: Rect,
     /// 设置页。
     pub group_preferences: Rect,
+    pub label_language: Rect,
+    pub language_combo: Rect,
     pub label_mode: Rect,
     pub mode_combo: Rect,
     pub autostart_check: Rect,
@@ -140,7 +142,8 @@ impl Layout {
             refresh: r(gx + 18, gy + 326, 100, 34),
             disconnect: r(gx + 130, gy + 326, 132, 34),
             open_explorer: r(gx + 274, gy + 326, 250, 34),
-            hint_drive: r(gx + 18, gy + 380, 744, 28),
+            // 英文说明较长时会折成两行，预留两行高度。
+            hint_drive: r(gx + 18, gy + 380, 744, 38),
             // 首页连接卡片
             group_settings: r(gx, gy, 780, 428),
             label_profile: r(224, 150, 104, 26),
@@ -149,7 +152,7 @@ impl Layout {
             delete_profile: r(820, 148, 112, 30),
             label_name: r(224, 192, 104, 26),
             name_edit: r(336, 192, 360, 26),
-            hint_name: r(712, 192, 216, 26),
+            hint_name: r(712, 192, 260, 26),
             label_url: r(224, 234, 104, 26),
             url_edit: r(336, 234, 592, 26),
             hint_url: r(336, 266, 592, 20),
@@ -163,12 +166,15 @@ impl Layout {
             remember_check: r(336, 420, 500, 22),
             connect: r(336, 462, 132, 36),
             save_profile: r(480, 462, 132, 36),
-            hint_connect: r(628, 467, 316, 26),
+            // 允许英文提示折成两行，不与按钮或卡片边界重叠。
+            hint_connect: r(628, 462, 348, 38),
             // 设置页
             group_preferences: r(gx, gy, 780, 438),
-            label_mode: r(224, 150, 148, 26),
-            mode_combo: r(376, 150, 380, 26),
-            autostart_check: r(224, 218, 700, 26),
+            label_language: r(224, 150, 148, 26),
+            language_combo: r(376, 150, 260, 26),
+            label_mode: r(224, 190, 148, 26),
+            mode_combo: r(376, 190, 380, 26),
+            autostart_check: r(224, 232, 700, 26),
             label_close_section: r(224, 282, 640, 26),
             radio_close_ask: r(240, 326, 680, 26),
             radio_close_minimize: r(240, 366, 680, 26),
@@ -177,12 +183,13 @@ impl Layout {
             // 关于页
             license_copyright: r(220, 120, 744, 24),
             license_url: r(220, 148, 744, 24),
-            license_note: r(220, 180, 744, 24),
-            license_third_party: r(220, 208, 744, 22),
-            about_repo_link: r(220, 242, 744, 24),
-            about_author_link: r(220, 270, 744, 24),
-            about_rs_link: r(220, 298, 744, 24),
-            about_detail: r(216, 330, 748, 270),
+            // 许可说明保留两行高度，确保较长的译文（如 English）完整可读。
+            license_note: r(220, 180, 744, 32),
+            license_third_party: r(220, 216, 744, 32),
+            about_repo_link: r(220, 254, 744, 24),
+            about_author_link: r(220, 282, 744, 24),
+            about_rs_link: r(220, 310, 744, 24),
+            about_detail: r(216, 340, 748, 260),
             // 全局状态条
             label_status: r(208, 620, 400, 20),
             status_edit: r(204, 644, 772, STATUS_HEIGHT),
@@ -208,6 +215,7 @@ impl Layout {
             ("name_edit", self.name_edit),
             ("url_edit", self.url_edit),
             ("drive_combo", self.drive_combo),
+            ("language_combo", self.language_combo),
             ("mode_combo", self.mode_combo),
             ("autostart_check", self.autostart_check),
             ("username_edit", self.username_edit),
@@ -269,6 +277,7 @@ mod tests {
             (
                 "settings",
                 vec![
+                    ("language_combo", l.language_combo),
                     ("mode_combo", l.mode_combo),
                     ("autostart_check", l.autostart_check),
                     ("radio_close_ask", l.radio_close_ask),
@@ -348,6 +357,7 @@ mod tests {
                 check_child(name, r, l.group_settings);
             }
             for (name, r) in [
+                ("language", l.language_combo),
                 ("mode", l.mode_combo),
                 ("autostart", l.autostart_check),
                 ("ask", l.radio_close_ask),

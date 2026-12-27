@@ -54,7 +54,7 @@ $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Jso
 if ($lock.schema -ne 'winwebdav-installer-payload-lock/1' -or $lock.product -ne 'WinWebDAV' -or $lock.version -ne '0.2.0') { [Console]::Error.WriteLine('ERROR: unexpected payload lock schema/product/version.'); exit 1 }
 $officialMsi = '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19'
 if ($lock.officialWinFspMsi.sha256 -ne $officialMsi -or $lock.officialWinFspMsi.size -ne 2220032) { [Console]::Error.WriteLine('ERROR: official WinFsp MSI lock constant changed.'); exit 1 }
-$frozen = @{ 'WinWebDAV.exe' = 'a2704bd79c0a5fc93d021fe8452b8644f785e54993eed7ad7c4a2b7bc3b22039'; 'winwebdav-cli.exe' = 'f064eea7f5cdb63416005026c9e8b7d9b8827175c6cd50f6957b972274fc8716' }
+$frozen = @{ 'WinWebDAV.exe' = '7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758'; 'winwebdav-cli.exe' = 'fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3' }
 foreach ($p in $lock.payloads) {
     $src = Join-Path $root ($p.source.Replace('/', '\'))
     if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { [Console]::Error.WriteLine("ERROR: missing payload source: $src"); exit 1 }

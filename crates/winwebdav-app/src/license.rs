@@ -16,12 +16,24 @@ pub const WINFSP_PROJECT_URL: &str = "https://github.com/winfsp/winfsp";
 /// 常显许可栏第四行：明确区分“WinWebDAV 自身源码 MIT”与“发行二进制还包含 LGPL-3.0-only 组件”。
 ///
 /// 不能简写成“本项目以 MIT 发布”而让静态链接 winfsp / winfsp-sys 的发行二进制看似仅 MIT。
+#[allow(dead_code)]
 pub const LICENSE_BRIEF_NOTE: &str =
     "WinWebDAV 自身源码采用 MIT 许可证；发行二进制还包含 LGPL-3.0-only 组件（winfsp 与 winfsp-sys）。";
 
 /// 常显许可栏第五行：WinFsp 是独立第三方组件，完整许可证与第三方声明位于安装目录。
+#[allow(dead_code)]
 pub const LICENSE_THIRD_PARTY_NOTE: &str =
     "WinFsp 是独立的第三方组件；完整许可证与第三方声明见安装目录。";
+
+/// 当前语言的常显许可说明（与中文常量表达相同法律事实）。
+pub fn license_brief_note() -> &'static str {
+    crate::i18n::t("license.brief_note")
+}
+
+/// 当前语言的 WinFsp 第三方组件说明。
+pub fn license_third_party_note() -> &'static str {
+    crate::i18n::t("license.third_party_note")
+}
 
 #[cfg(test)]
 mod tests {

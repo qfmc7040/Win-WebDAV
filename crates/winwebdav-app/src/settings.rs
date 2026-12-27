@@ -17,6 +17,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 
+use crate::i18n;
+
 /// 唯一受支持的 schema_version。
 pub const UI_SCHEMA_VERSION: u64 = 1;
 /// 数据目录名（位于 %APPDATA% 之下）。
@@ -106,6 +108,8 @@ pub struct AutoRemountEntry {
 pub struct UiSettings {
     pub close_action: CloseAction,
     pub default_mount_mode: MountModeSetting,
+    /// 界面语言标签（BCP 47，例如 zh-CN / en-US）；旧文件缺失时默认简体中文。
+    pub language: String,
     pub auto_remount: Vec<AutoRemountEntry>,
 }
 
@@ -114,6 +118,7 @@ impl Default for UiSettings {
         Self {
             close_action: CloseAction::Ask,
             default_mount_mode: MountModeSetting::WinFsp,
+            language: i18n::DEFAULT_LOCALE.to_owned(),
             auto_remount: Vec::new(),
         }
     }
@@ -128,23 +133,25 @@ pub enum SettingsError {
     InvalidCloseAction,
     InvalidMountMode,
     InvalidAutoRemount,
+    InvalidLanguage,
     ReadFailed,
     NotUtf8,
 }
 
 impl fmt::Display for SettingsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::NotJson => "不是有效的 JSON",
-            Self::NotObject => "顶层不是 JSON 对象",
-            Self::UnsupportedSchema => "schema_version 缺失或不是受支持的版本 1",
-            Self::InvalidCloseAction => "close_action 类型或取值非法",
-            Self::InvalidMountMode => "default_mount_mode 类型或取值非法",
-            Self::InvalidAutoRemount => "auto_remount 条目格式非法",
-            Self::ReadFailed => "文件不可读",
-            Self::NotUtf8 => "不是有效的 UTF-8 文本",
+        let key = match self {
+            Self::NotJson => "settings.error.not_json",
+            Self::NotObject => "settings.error.not_object",
+            Self::UnsupportedSchema => "settings.error.unsupported_schema",
+            Self::InvalidCloseAction => "settings.error.invalid_close_action",
+            Self::InvalidMountMode => "settings.error.invalid_mount_mode",
+            Self::InvalidAutoRemount => "settings.error.invalid_auto_remount",
+            Self::InvalidLanguage => "settings.error.invalid_language",
+            Self::ReadFailed => "settings.error.read_failed",
+            Self::NotUtf8 => "settings.error.not_utf8",
         };
-        f.write_str(text)
+        f.write_str(i18n::t(key))
     }
 }
 
@@ -163,12 +170,16 @@ pub enum SaveError {
 
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable => write!(f, "APPDATA 不可用，设置无法持久化"),
-            Self::CreateDirectory(code) => write!(f, "无法创建设置目录（Win32 错误 {code}）"),
-            Self::CreateTemp(code) => write!(f, "无法创建临时设置文件（Win32 错误 {code}）"),
-            Self::Write(code) => write!(f, "写入临时设置文件失败（Win32 错误 {code}）"),
-            Self::Replace(code) => write!(f, "替换设置文件失败（Win32 错误 {code}）"),
+        let (key, code) = match self {
+            Self::Unavailable => ("settings.save.unavailable", None),
+            Self::CreateDirectory(code) => ("settings.save.create_dir", Some(*code)),
+            Self::CreateTemp(code) => ("settings.save.create_temp", Some(*code)),
+            Self::Write(code) => ("settings.save.write", Some(*code)),
+            Self::Replace(code) => ("settings.save.replace", Some(*code)),
+        };
+        match code {
+            Some(code) => f.write_str(&i18n::tf(key, &[("code", &code.to_string())])),
+            None => f.write_str(i18n::t(key)),
         }
     }
 }
@@ -513,6 +524,13 @@ impl UiSettings {
             Some(_) => return Err(SettingsError::InvalidMountMode),
         };
 
+        // 语言字段缺省保持简体中文以兼容旧版 ui.json；只接受当前内嵌注册表中的语言标签。
+        let language = match last_member(&object, "language") {
+            None => i18n::DEFAULT_LOCALE.to_owned(),
+            Some(JsonValue::String(text)) if i18n::is_supported(text) => text.clone(),
+            Some(_) => return Err(SettingsError::InvalidLanguage),
+        };
+
         let auto_remount = match last_member(&object, "auto_remount") {
             None => Vec::new(),
             Some(JsonValue::Array(items)) => {
@@ -548,6 +566,7 @@ impl UiSettings {
         Ok(Self {
             close_action,
             default_mount_mode,
+            language,
             auto_remount,
         })
     }
@@ -561,6 +580,8 @@ impl UiSettings {
         push_json_string(&mut out, self.close_action.as_str());
         out.push_str(",\n  \"default_mount_mode\": ");
         push_json_string(&mut out, self.default_mount_mode.as_str());
+        out.push_str(",\n  \"language\": ");
+        push_json_string(&mut out, &self.language);
         out.push_str(",\n");
         if self.auto_remount.is_empty() {
             out.push_str("  \"auto_remount\": []\n}\n");
@@ -835,6 +856,7 @@ mod tests {
         "schema_version": 1,
         "close_action": "minimize_to_tray",
         "default_mount_mode": "webclient",
+        "language": "en-US",
         "auto_remount": [
             { "profile_id": "p_0123456789abcdef", "mode": "winfsp" },
             { "profile_id": "p_fedcba9876543210", "mode": "webclient" }
@@ -847,6 +869,7 @@ mod tests {
         let settings = UiSettings::default();
         assert_eq!(settings.close_action, CloseAction::Ask);
         assert_eq!(settings.default_mount_mode, MountModeSetting::WinFsp);
+        assert_eq!(settings.language, "zh-CN");
         assert!(settings.auto_remount.is_empty());
         assert_eq!(CloseAction::default(), CloseAction::Ask);
         assert_eq!(MountModeSetting::default(), MountModeSetting::WinFsp);
@@ -861,6 +884,7 @@ mod tests {
         let parsed = UiSettings::from_json(VALID_FULL).expect("full valid file");
         assert_eq!(parsed.close_action, CloseAction::MinimizeToTray);
         assert_eq!(parsed.default_mount_mode, MountModeSetting::WebClient);
+        assert_eq!(parsed.language, "en-US");
         assert_eq!(parsed.auto_remount.len(), 2);
         assert_eq!(parsed.auto_remount[0].profile_id, "p_0123456789abcdef");
         assert_eq!(parsed.auto_remount[0].mode, MountModeSetting::WinFsp);
@@ -905,6 +929,7 @@ mod tests {
                 "auto_remount",
                 "close_action",
                 "default_mount_mode",
+                "language",
                 "schema_version"
             ]
         );
@@ -920,6 +945,13 @@ mod tests {
             last_member(&object, "default_mount_mode"),
             Some(JsonValue::String(value)) if value == "webclient"
         ));
+        assert!(
+            matches!(
+                last_member(&object, "language"),
+                Some(JsonValue::String(value)) if value == "en-US"
+            ),
+            "language must roundtrip as the selected BCP 47 tag"
+        );
         let Some(JsonValue::Array(items)) = last_member(&object, "auto_remount") else {
             panic!("auto_remount must be an array");
         };
@@ -950,7 +982,7 @@ mod tests {
         let empty = UiSettings::default().to_json();
         assert_eq!(
             empty,
-            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"auto_remount\": []\n}\n"
+            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"language\": \"zh-CN\",\n  \"auto_remount\": []\n}\n"
         );
         let lowered = text.to_lowercase();
         for forbidden in [
@@ -1401,5 +1433,54 @@ mod tests {
             }
         );
         assert_eq!(dir.files_under_root(), vec!["WinWebDAV/ui.json".to_owned()]);
+    }
+
+    #[test]
+    fn language_defaults_to_chinese_for_legacy_files_and_roundtrips_registered_tags() {
+        // 旧版文件没有 language 字段：保持既有中文界面，不影响其他设置。
+        let legacy = UiSettings::from_json(
+            r#"{"schema_version":1,"close_action":"minimize_to_tray","default_mount_mode":"webclient"}"#,
+        )
+        .expect("legacy document stays valid");
+        assert_eq!(legacy.language, "zh-CN");
+        assert_eq!(legacy.close_action, CloseAction::MinimizeToTray);
+        assert_eq!(legacy.default_mount_mode, MountModeSetting::WebClient);
+
+        let mut english = legacy.clone();
+        english.language = "en-US".to_owned();
+        let text = english.to_json();
+        assert!(text.contains("\"language\": \"en-US\""));
+        let reloaded = UiSettings::from_json(&text).expect("English preference roundtrips");
+        assert_eq!(reloaded, english);
+    }
+
+    #[test]
+    fn unsupported_or_mistyped_language_invalidates_the_whole_document() {
+        for invalid in [
+            r#"{"schema_version":1,"language":"ja-JP"}"#,
+            r#"{"schema_version":1,"language":"en-us"}"#,
+            r#"{"schema_version":1,"language":"en"}"#,
+            r#"{"schema_version":1,"language":""}"#,
+            r#"{"schema_version":1,"language":123}"#,
+            r#"{"schema_version":1,"language":null}"#,
+            r#"{"schema_version":1,"language":["en-US"]}"#,
+            r#"{"schema_version":1,"close_action":"exit","language":"xx-XX"}"#,
+        ] {
+            assert_eq!(
+                UiSettings::from_json(invalid),
+                Err(SettingsError::InvalidLanguage),
+                "document must be rejected as a whole: {invalid}"
+            );
+        }
+        // 类型非法的 language 不得被当成缺省值。
+        assert_eq!(
+            UiSettings::from_json(r#"{"schema_version":1,"language":true}"#),
+            Err(SettingsError::InvalidLanguage)
+        );
+        // 同一键重复时与既有 JSON 规则一致取最后出现的值。
+        let duplicate =
+            UiSettings::from_json(r#"{"schema_version":1,"language":"en-US","language":"zh-CN"}"#)
+                .expect("last value wins");
+        assert_eq!(duplicate.language, "zh-CN");
     }
 }

@@ -108,12 +108,15 @@ pub struct AutostartError {
 impl std::fmt::Display for AutostartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let action = match self.operation {
-            AutostartOperation::ResolveExe => "定位当前程序路径",
-            AutostartOperation::Read => "读取开机自启设置",
-            AutostartOperation::Write => "写入开机自启设置",
-            AutostartOperation::Delete => "删除开机自启设置",
+            AutostartOperation::ResolveExe => crate::i18n::t("autostart.action.resolve_exe"),
+            AutostartOperation::Read => crate::i18n::t("autostart.action.read"),
+            AutostartOperation::Write => crate::i18n::t("autostart.action.write"),
+            AutostartOperation::Delete => crate::i18n::t("autostart.action.delete"),
         };
-        write!(f, "{action}失败（Win32 错误 {}）", self.code)
+        f.write_str(&crate::i18n::tf(
+            "autostart.error",
+            &[("action", action), ("code", &self.code.to_string())],
+        ))
     }
 }
 

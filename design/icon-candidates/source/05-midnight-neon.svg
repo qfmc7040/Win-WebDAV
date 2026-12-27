@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>WinWebDAV 图标候选 05 · 午夜霓虹 Midnight Neon</title>
+  <defs>
+    <clipPath id="neonClip"><rect x="16" y="16" width="480" height="480" rx="112"/></clipPath>
+    <linearGradient id="night" x1="48" y1="24" x2="464" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#060B18"/>
+      <stop offset="0.52" stop-color="#0B1226"/>
+      <stop offset="1" stop-color="#100D22"/>
+    </linearGradient>
+    <radialGradient id="cyanMist" cx="0.33" cy="0.3" r="0.62">
+      <stop offset="0" stop-color="#22D3EE" stop-opacity="0.28"/>
+      <stop offset="0.48" stop-color="#0EA5E9" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#0EA5E9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pinkMist" cx="0.71" cy="0.78" r="0.6">
+      <stop offset="0" stop-color="#EC4899" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#A855F7" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#A855F7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="neonEdge" x1="58" y1="24" x2="454" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#67E8F9" stop-opacity="0.92"/>
+      <stop offset="0.48" stop-color="#6366F1" stop-opacity="0.68"/>
+      <stop offset="1" stop-color="#F472B6" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="cyanTube" gradientUnits="userSpaceOnUse" x1="4" y1="5" x2="20" y2="19">
+      <stop offset="0" stop-color="#A5F3FC"/>
+      <stop offset="0.4" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="pinkTube" gradientUnits="userSpaceOnUse" x1="118" y1="330" x2="398" y2="418">
+      <stop offset="0" stop-color="#FB7185"/>
+      <stop offset="0.48" stop-color="#F472B6"/>
+      <stop offset="1" stop-color="#C084FC"/>
+    </linearGradient>
+    <filter id="bloomWide" x="-60%" y="-80%" width="220%" height="260%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="23"/>
+    </filter>
+    <filter id="bloomSoft" x="-50%" y="-70%" width="200%" height="240%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <filter id="edgeBlur" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+    <path id="neonCloud" d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+  </defs>
+  <g clip-path="url(#neonClip)">
+    <rect x="16" y="16" width="480" height="480" fill="url(#night)"/>
+    <rect x="16" y="16" width="480" height="480" fill="url(#cyanMist)"/>
+    <rect x="16" y="16" width="480" height="480" fill="url(#pinkMist)"/>
+    <!-- 暗色玻璃描边：外发光 + 细线 -->
+    <rect x="20" y="20" width="472" height="472" rx="110" fill="none" stroke="url(#neonEdge)" stroke-width="10" opacity="0.72" filter="url(#edgeBlur)"/>
+    <rect x="20" y="20" width="472" height="472" rx="110" fill="none" stroke="url(#neonEdge)" stroke-width="3.5"/>
+    <!-- 青色霓虹管：云 -->
+    <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+      <g filter="url(#bloomWide)" opacity="0.85">
+        <g transform="translate(96 42) scale(13.4)"><use href="#neonCloud" stroke="#0891B2" stroke-width="2.45"/></g>
+      </g>
+      <g filter="url(#bloomSoft)" opacity="0.9">
+        <g transform="translate(96 42) scale(13.4)"><use href="#neonCloud" stroke="url(#cyanTube)" stroke-width="1.8"/></g>
+      </g>
+      <g transform="translate(96 42) scale(13.4)">
+        <use href="#neonCloud" stroke="url(#cyanTube)" stroke-width="1.34"/>
+        <use href="#neonCloud" stroke="#ECFEFF" stroke-width="0.36" opacity="0.94"/>
+      </g>
+    </g>
+    <!-- 粉色霓虹管：本地磁盘 -->
+    <g fill="none">
+      <rect x="114" y="328" width="284" height="90" rx="32" stroke="#DB2777" stroke-width="26" opacity="0.78" filter="url(#bloomWide)"/>
+      <rect x="114" y="328" width="284" height="90" rx="32" stroke="url(#pinkTube)" stroke-width="20" opacity="0.92" filter="url(#bloomSoft)"/>
+      <rect x="114" y="328" width="284" height="90" rx="32" fill="#F472B6" fill-opacity="0.045" stroke="url(#pinkTube)" stroke-width="17"/>
+      <rect x="114" y="328" width="284" height="90" rx="32" stroke="#FFF1F2" stroke-width="4.2" opacity="0.94"/>
+    </g>
+    <!-- 紫色灯带与琥珀色状态灯 -->
+    <g fill="none" stroke-linecap="round">
+      <path d="M164 375H286" stroke="#7C3AED" stroke-width="16" opacity="0.72" filter="url(#bloomSoft)"/>
+      <path d="M164 375H286" stroke="#A78BFA" stroke-width="9"/>
+      <path d="M166 375H282" stroke="#EDE9FE" stroke-width="2.6" opacity="0.9"/>
+    </g>
+    <g>
+      <circle cx="352" cy="375" r="21" fill="#FACC15" opacity="0.8" filter="url(#bloomSoft)"/>
+      <circle cx="352" cy="375" r="9.6" fill="#FDE047"/>
+      <circle cx="352" cy="375" r="5.2" fill="#FEFCE8"/>
+    </g>
+  </g>
+</svg>

@@ -10,8 +10,8 @@
 #define WinFspMsiName "winfsp-2.2.26323.msi"
 #define WinFspMsiSize 2220032
 #define WinFspMsiSha256 "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19"
-#define AppExeSha256 "a2704bd79c0a5fc93d021fe8452b8644f785e54993eed7ad7c4a2b7bc3b22039"
-#define CliExeSha256 "f064eea7f5cdb63416005026c9e8b7d9b8827175c6cd50f6957b972274fc8716"
+#define AppExeSha256 "7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758"
+#define CliExeSha256 "fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3"
 
 [Setup]
 AppId={{{#MyAppId}}
@@ -33,6 +33,7 @@ VersionInfoCopyright=Copyright (c) 2026 qfmc7040; WinFsp Copyright (C) Bill Ziss
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
+SetupIconFile=..\crates\winwebdav-app\resources\winwebdav.ico
 UninstallDisplayIcon={app}\WinWebDAV.exe
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 ArchitecturesAllowed=x64compatible

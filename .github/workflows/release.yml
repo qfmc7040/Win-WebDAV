@@ -1,0 +1,243 @@
+# 每次向 main 推送会改变构建产物的提交时：
+#   1. 运行工作区测试，构建 Windows x64 GUI + CLI；
+#   2. 打包便携 ZIP、单独 exe 与 SHA256SUMS.txt，并上传为 Actions artifact；
+#   3. 从 Git 提交历史生成中文更新日志；
+#   4. 创建（或刷新同一提交的）预发布 GitHub Release 并上传资产。
+#
+# 仅修改 Markdown 文档、docs/、design/ 或 LICENSE 的提交不会触发。
+# 版本号来自 Cargo.toml 的 workspace.package.version（当前 0.2.0），不自动改源码版本；
+# 每次构建使用唯一预发布标签 v<version>-build.<7位提交SHA>，不覆盖人工维护的稳定 Release。
+# 现有正式安装器脚本冻结了 0.2.0 发布二进制的哈希且依赖本机 Inno Setup 7；本工作流只产出
+# 未签名的便携构建快照，不生成或替换 WinWebDAV-Setup.exe。
+name: Auto Release on Commit
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - 'design/**'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release:
+    name: Build Windows x64 and publish commit snapshot
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout full history for release notes
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install toolchain pinned by rust-toolchain.toml
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed ($LASTEXITCODE)" }
+          & rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { throw "pinned toolchain is not active ($LASTEXITCODE)" }
+
+      - name: Use official crates.io registry on the hosted runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 仓库的 .cargo/config.toml 面向本地 rsproxy 镜像；CI 改用 crates.io，仅影响依赖下载来源，
+          # Cargo.lock 中的版本与校验和仍由 --locked 严格约束。
+          $configPath = Join-Path $env:RUNNER_TEMP 'winwebdav-ci-cargo.toml'
+          @'
+          [source.crates-io]
+          replace-with = "ci-crates-io"
+
+          [source.ci-crates-io]
+          registry = "sparse+https://index.crates.io/"
+          '@ | Set-Content -LiteralPath $configPath -Encoding ascii
+          if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { throw 'failed to write CI cargo config' }
+          Write-Host "CI cargo config: $configPath"
+
+      - name: Resolve version and release tag from commit
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $match = Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"$' | Select-Object -First 1
+          if ($null -eq $match) { throw 'workspace version not found in Cargo.toml' }
+          $version = $match.Matches[0].Groups[1].Value
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "unsupported workspace version: $version" }
+          $sha = $env:GITHUB_SHA.ToLowerInvariant()
+          if ($sha -notmatch '^[0-9a-f]{40}$') { throw "unexpected GITHUB_SHA: $sha" }
+          $short = $sha.Substring(0, 7)
+          $tag = "v$version-build.$short"
+          $title = "WinWebDAV v$version (build $short)"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version" -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "title=$title" -Encoding utf8
+          Write-Host "version=$version tag=$tag title=$title sha=$sha"
+
+      - name: Run workspace tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ciConfig = Join-Path $env:RUNNER_TEMP 'winwebdav-ci-cargo.toml'
+          & cargo test --workspace --locked --config $ciConfig
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed ($LASTEXITCODE)" }
+
+      - name: Build release binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ciConfig = Join-Path $env:RUNNER_TEMP 'winwebdav-ci-cargo.toml'
+          & cargo build --workspace --release --locked --config $ciConfig
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed ($LASTEXITCODE)" }
+          foreach ($name in @('WinWebDAV.exe', 'winwebdav-cli.exe')) {
+            $path = Join-Path $PWD "target\release\$name"
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "missing release artifact: $path" }
+            $info = Get-Item -LiteralPath $path
+            Write-Host ("built {0} ({1} bytes)" -f $name, $info.Length)
+          }
+
+      - name: Package portable bundle and checksums
+        id: package
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageRoot = Join-Path $PWD 'target\portable-stage'
+          $assetsDir = Join-Path $PWD 'release-assets'
+          foreach ($dir in @($stageRoot, $assetsDir)) {
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            New-Item -ItemType Directory -Path $dir | Out-Null
+          }
+          $bundleName = "WinWebDAV-$env:RELEASE_TAG-win-x64"
+          $bundle = Join-Path $stageRoot $bundleName
+          $licenses = Join-Path $bundle 'licenses'
+          New-Item -ItemType Directory -Path $licenses -Force | Out-Null
+
+          # 可执行文件来自本次提交的同一遍 release 构建。
+          foreach ($exe in @('WinWebDAV.exe', 'winwebdav-cli.exe')) {
+            Copy-Item -LiteralPath (Join-Path $PWD "target\release\$exe") -Destination (Join-Path $bundle $exe)
+          }
+          # 文档与许可是运行/分发所必需的文件；第三方声明保持原文不改写。
+          foreach ($doc in @('LICENSE', 'README.md', 'README.en.md')) {
+            Copy-Item -LiteralPath (Join-Path $PWD $doc) -Destination (Join-Path $bundle $doc)
+          }
+          foreach ($asset in @('THIRD-PARTY-NOTICES.txt', 'INSTALL.md')) {
+            Copy-Item -LiteralPath (Join-Path $PWD "installer\assets\$asset") -Destination (Join-Path $bundle $asset)
+          }
+          Copy-Item -LiteralPath (Join-Path $PWD 'vendor\winfsp\LICENSE.txt') -Destination (Join-Path $licenses 'WinFsp-LICENSE.txt')
+          foreach ($license in @('LGPL-3.0.txt', 'GPL-3.0.txt', 'MIT.txt', 'Apache-2.0.txt', 'Unicode-3.0.txt')) {
+            Copy-Item -LiteralPath (Join-Path $PWD "installer\assets\licenses\$license") -Destination (Join-Path $licenses $license)
+          }
+
+          $zipName = "WinWebDAV-$env:RELEASE_TAG-win-x64.zip"
+          $zipPath = Join-Path $assetsDir $zipName
+          Compress-Archive -LiteralPath $bundle -DestinationPath $zipPath -CompressionLevel Optimal
+          Copy-Item -LiteralPath (Join-Path $PWD 'target\release\WinWebDAV.exe') -Destination (Join-Path $assetsDir 'WinWebDAV.exe')
+          Copy-Item -LiteralPath (Join-Path $PWD 'target\release\winwebdav-cli.exe') -Destination (Join-Path $assetsDir 'winwebdav-cli.exe')
+
+          $hashLines = New-Object System.Collections.Generic.List[string]
+          foreach ($file in (Get-ChildItem -LiteralPath $assetsDir -File | Sort-Object Name)) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hashLines.Add("$hash  $($file.Name)")
+          }
+          $sumsPath = Join-Path $assetsDir 'SHA256SUMS.txt'
+          $sumsText = ($hashLines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText($sumsPath, $sumsText, (New-Object System.Text.UTF8Encoding($false)))
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_name=$zipName" -Encoding utf8
+
+          foreach ($file in (Get-ChildItem -LiteralPath $assetsDir -File | Sort-Object Name)) {
+            Write-Host ("asset {0} ({1} bytes)" -f $file.Name, $file.Length)
+          }
+
+      - name: Generate commit changelog for release notes
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          ZIP_NAME: ${{ steps.package.outputs.zip_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notesDir = Join-Path $PWD 'release-meta'
+          New-Item -ItemType Directory -Path $notesDir -Force | Out-Null
+          $notesPath = Join-Path $notesDir 'release-notes.md'
+          & python -X utf8 -B scripts/generate-release-notes.py --version $env:APP_VERSION --tag $env:RELEASE_TAG --to $env:GITHUB_SHA --output $notesPath
+          if ($LASTEXITCODE -ne 0) { throw "release notes generation failed ($LASTEXITCODE)" }
+
+          $appendix = @'
+
+          ## 构建产物
+
+          - __ZIP__：Windows x64 便携包，含 GUI、CLI、README、LICENSE、第三方声明与许可文本。
+          - WinWebDAV.exe、winwebdav-cli.exe：同一提交的单独可执行文件，未做 Authenticode 签名。
+          - SHA256SUMS.txt：上述文件的 SHA-256 校验值。
+
+          > 这是由当前提交自动构建的预发布快照，不冒充经过正式安装/签名验收的稳定发行物；正式安装器不在此工作流中生成。
+          '@
+          $appendix = $appendix.Replace('__ZIP__', $env:ZIP_NAME).Replace("`r`n", "`n").TrimEnd() + "`n"
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::AppendAllText($notesPath, $appendix, $utf8)
+          Write-Host '--- release-notes.md ---'
+          Get-Content -LiteralPath $notesPath -Encoding utf8 | ForEach-Object { Write-Host $_ }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: winwebdav-${{ steps.meta.outputs.tag }}-${{ github.run_attempt }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish prerelease with commit changelog and assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.meta.outputs.title }}
+          RELEASE_TARGET: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notesPath = Join-Path $PWD 'release-meta\release-notes.md'
+          $assetsDir = Join-Path $PWD 'release-assets'
+          if (-not (Test-Path -LiteralPath $notesPath -PathType Leaf)) { throw 'release notes file is missing' }
+          $assets = @(Get-ChildItem -LiteralPath $assetsDir -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) { throw 'no release assets to publish' }
+          Write-Host "Publishing $env:RELEASE_TAG with $($assets.Count) assets to $env:GITHUB_REPOSITORY"
+
+          # 同一提交被重跑时刷新既有预发布，而不是因标签已存在而失败。
+          # 首次发布时 view 返回非零属于预期；用 try/catch 兼容把原生非零退出视为终止错误的 pwsh 配置。
+          $exists = $false
+          try {
+            & gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+            $exists = ($LASTEXITCODE -eq 0)
+          } catch {
+            $exists = $false
+          }
+          if ($exists) {
+            Write-Host 'Release already exists for this commit; refreshing metadata and assets.'
+            & gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --title $env:RELEASE_TITLE --notes-file $notesPath --prerelease
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed ($LASTEXITCODE)" }
+            & gh release upload $env:RELEASE_TAG $assets --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
+          } else {
+            & gh release create $env:RELEASE_TAG $assets --repo $env:GITHUB_REPOSITORY --target $env:RELEASE_TARGET --title $env:RELEASE_TITLE --notes-file $notesPath --prerelease
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          }
+          & gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName,url,isPrerelease
+          if ($LASTEXITCODE -ne 0) { throw "gh release verification failed ($LASTEXITCODE)" }

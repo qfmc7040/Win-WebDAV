@@ -14,43 +14,42 @@ use windows_sys::Win32::UI::Controls::{
     LVM_INSERTCOLUMNW, LVM_SETCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER,
     LVS_EX_FULLROWSELECT, LVS_EX_GRIDLINES, LVS_NOSORTHEADER, LVS_REPORT, LVS_SHOWSELALWAYS,
     LVS_SINGLESEL, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
-    TDF_POSITION_RELATIVE_TO_WINDOW, TD_INFORMATION_ICON,
+    TDF_POSITION_RELATIVE_TO_WINDOW, TD_INFORMATION_ICON, TD_WARNING_ICON,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
-    MessageBoxW, MoveWindow, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
+    MoveWindow, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     BS_GROUPBOX, BS_OWNERDRAW, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
     CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
     ES_LEFT, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD, ES_READONLY, GWL_EXSTYLE, HWND_BOTTOM,
-    IDCANCEL, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_SETFONT, WNDCLASS_STYLES, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    IDCANCEL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_SETFONT,
+    WNDCLASS_STYLES, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use winwebdav_core::SecretString;
 
 use crate::about;
 use crate::close_policy::{AskOutcome, CloseChoice};
+use crate::i18n;
 use crate::layout::{Layout, Rect};
-use crate::license::{
-    LICENSE_BRIEF_NOTE, LICENSE_THIRD_PARTY_NOTE, WINFSP_COPYRIGHT_NOTICE, WINFSP_PROJECT_URL,
-};
+use crate::license::{WINFSP_COPYRIGHT_NOTICE, WINFSP_PROJECT_URL};
 use crate::model::{
     IDC_ABOUT_AUTHOR_LINK, IDC_ABOUT_DETAIL, IDC_ABOUT_REPO_LINK, IDC_ABOUT_WINFSP_RS_LINK,
     IDC_AUTOSTART_CHECK, IDC_CAPTION, IDC_CONNECT, IDC_DELETE_PROFILE, IDC_DISCONNECT,
     IDC_DRIVE_COMBO, IDC_DRIVE_LIST, IDC_GROUP_DRIVES, IDC_GROUP_PREFERENCES, IDC_GROUP_SETTINGS,
     IDC_HINT_CONNECT, IDC_HINT_DRIVE, IDC_HINT_DRIVE_MODE, IDC_HINT_NAME, IDC_HINT_PREFERENCES,
-    IDC_HINT_URL, IDC_LABEL_CLOSE_SECTION, IDC_LABEL_DRIVE, IDC_LABEL_MODE, IDC_LABEL_NAME,
-    IDC_LABEL_PASSWORD, IDC_LABEL_PROFILE, IDC_LABEL_STATUS, IDC_LABEL_URL, IDC_LABEL_USERNAME,
-    IDC_LICENSE_COPYRIGHT, IDC_LICENSE_NOTE, IDC_LICENSE_THIRD_PARTY, IDC_LICENSE_URL,
-    IDC_MODE_COMBO, IDC_MOUNT_SUMMARY, IDC_NAME_EDIT, IDC_NAV_ABOUT, IDC_NAV_HOME, IDC_NAV_MOUNT,
-    IDC_NAV_SETTINGS, IDC_NEW_PROFILE, IDC_OPEN_EXPLORER, IDC_PAGE_SUBTITLE, IDC_PAGE_TITLE,
-    IDC_PASSWORD_EDIT, IDC_PROFILE_COMBO, IDC_RADIO_CLOSE_ASK, IDC_RADIO_CLOSE_EXIT,
-    IDC_RADIO_CLOSE_MINIMIZE, IDC_REFRESH, IDC_REMEMBER_CHECK, IDC_SAVE_PROFILE, IDC_STATUS_EDIT,
-    IDC_URL_EDIT, IDC_USERNAME_EDIT,
+    IDC_HINT_URL, IDC_LABEL_CLOSE_SECTION, IDC_LABEL_DRIVE, IDC_LABEL_LANGUAGE, IDC_LABEL_MODE,
+    IDC_LABEL_NAME, IDC_LABEL_PASSWORD, IDC_LABEL_PROFILE, IDC_LABEL_STATUS, IDC_LABEL_URL,
+    IDC_LABEL_USERNAME, IDC_LANGUAGE_COMBO, IDC_LICENSE_COPYRIGHT, IDC_LICENSE_NOTE,
+    IDC_LICENSE_THIRD_PARTY, IDC_LICENSE_URL, IDC_MODE_COMBO, IDC_MOUNT_SUMMARY, IDC_NAME_EDIT,
+    IDC_NAV_ABOUT, IDC_NAV_HOME, IDC_NAV_MOUNT, IDC_NAV_SETTINGS, IDC_NEW_PROFILE,
+    IDC_OPEN_EXPLORER, IDC_PAGE_SUBTITLE, IDC_PAGE_TITLE, IDC_PASSWORD_EDIT, IDC_PROFILE_COMBO,
+    IDC_RADIO_CLOSE_ASK, IDC_RADIO_CLOSE_EXIT, IDC_RADIO_CLOSE_MINIMIZE, IDC_REFRESH,
+    IDC_REMEMBER_CHECK, IDC_SAVE_PROFILE, IDC_STATUS_EDIT, IDC_URL_EDIT, IDC_USERNAME_EDIT,
 };
 use crate::util::{to_wide, wipe_u16};
 
@@ -70,6 +69,9 @@ pub struct Controls {
     pub mount_summary: HWND,
     /// 设置页偏好分组。
     pub group_preferences: HWND,
+    /// 界面语言标签与下拉框。
+    pub label_language: HWND,
+    pub language_combo: HWND,
     pub label_close_section: HWND,
     pub radio_close_ask: HWND,
     pub radio_close_minimize: HWND,
@@ -127,7 +129,7 @@ pub struct Controls {
 
 impl Controls {
     /// 全部控件句柄，供统一设置字体等操作使用。
-    pub fn handles(&self) -> [HWND; 55] {
+    pub fn handles(&self) -> [HWND; 57] {
         [
             self.caption,
             self.nav_home,
@@ -138,6 +140,8 @@ impl Controls {
             self.page_subtitle,
             self.mount_summary,
             self.group_preferences,
+            self.label_language,
+            self.language_combo,
             self.label_close_section,
             self.radio_close_ask,
             self.radio_close_minimize,
@@ -282,17 +286,25 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
             None,
         )
     };
-    let nav_home = nav("首页", IDC_NAV_HOME, layout.nav_home);
-    let nav_mount = nav("挂载", IDC_NAV_MOUNT, layout.nav_mount);
-    let nav_settings = nav("设置", IDC_NAV_SETTINGS, layout.nav_settings);
-    let nav_about = nav("关于", IDC_NAV_ABOUT, layout.nav_about);
-    let page_title = label("首页 · 连接 WebDAV", IDC_PAGE_TITLE, layout.page_title);
+    let nav_home = nav(i18n::t("nav.home"), IDC_NAV_HOME, layout.nav_home);
+    let nav_mount = nav(i18n::t("nav.mount"), IDC_NAV_MOUNT, layout.nav_mount);
+    let nav_settings = nav(
+        i18n::t("nav.settings"),
+        IDC_NAV_SETTINGS,
+        layout.nav_settings,
+    );
+    let nav_about = nav(i18n::t("nav.about"), IDC_NAV_ABOUT, layout.nav_about);
+    let page_title = label(
+        i18n::t("page.home.title"),
+        IDC_PAGE_TITLE,
+        layout.page_title,
+    );
     let page_subtitle = label("", IDC_PAGE_SUBTITLE, layout.page_subtitle);
     let group_drives = create_child(
         parent,
         hinstance,
         "BUTTON",
-        "已挂载驱动器",
+        i18n::t("win.group.drives"),
         base | BS_GROUPBOX as u32,
         0,
         IDC_GROUP_DRIVES,
@@ -320,33 +332,42 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
             (LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER) as LPARAM,
         );
     }
-    let mount_summary = label("已挂载 0 个驱动器", IDC_MOUNT_SUMMARY, layout.mount_summary);
-    let refresh = button("刷新", IDC_REFRESH, layout.refresh, false);
-    let disconnect = button("断开所选", IDC_DISCONNECT, layout.disconnect, false);
+    let mount_summary = label(
+        i18n::t("win.mount_summary.initial"),
+        IDC_MOUNT_SUMMARY,
+        layout.mount_summary,
+    );
+    let refresh = button(i18n::t("win.refresh"), IDC_REFRESH, layout.refresh, false);
+    let disconnect = button(
+        i18n::t("win.disconnect"),
+        IDC_DISCONNECT,
+        layout.disconnect,
+        false,
+    );
     let open_explorer = button(
-        "切换到此盘（资源管理器）",
+        i18n::t("win.open_explorer"),
         IDC_OPEN_EXPLORER,
         layout.open_explorer,
         false,
     );
-    let hint_drive = label(
-        "仅可断开本应用托管的驱动器；外部只读。选中后双击或按 Enter 可快捷切换到此盘。",
-        IDC_HINT_DRIVE,
-        layout.hint_drive,
-    );
+    let hint_drive = label(i18n::t("win.hint.drive"), IDC_HINT_DRIVE, layout.hint_drive);
 
     let group_settings = create_child(
         parent,
         hinstance,
         "BUTTON",
-        "连接设置",
+        i18n::t("win.group.settings"),
         base | BS_GROUPBOX as u32,
         0,
         IDC_GROUP_SETTINGS,
         layout.group_settings,
         None,
     );
-    let label_profile = label("已保存配置：", IDC_LABEL_PROFILE, layout.label_profile);
+    let label_profile = label(
+        i18n::t("win.label.profile"),
+        IDC_LABEL_PROFILE,
+        layout.label_profile,
+    );
     let combo_style = tab | WS_VSCROLL | (CBS_DROPDOWNLIST as u32) | (CBS_HASSTRINGS as u32);
     let profile_combo = create_child(
         parent,
@@ -359,19 +380,29 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         layout.profile_combo,
         Some(layout.combo_total_h),
     );
-    let new_profile = button("新建配置", IDC_NEW_PROFILE, layout.new_profile, false);
-    let delete_profile = button("删除配置", IDC_DELETE_PROFILE, layout.delete_profile, false);
-    let label_name = label("配置名称：", IDC_LABEL_NAME, layout.label_name);
-    let name_edit = edit("", IDC_NAME_EDIT, layout.name_edit);
-    let hint_name = label("仅临时连接时可留空", IDC_HINT_NAME, layout.hint_name);
-    let label_url = label("WebDAV 地址：", IDC_LABEL_URL, layout.label_url);
-    let url_edit = edit("", IDC_URL_EDIT, layout.url_edit);
-    let hint_url = label(
-        "仅支持 http/https；省略协议时默认补全 https://；明文 HTTP 连接前会要求确认。",
-        IDC_HINT_URL,
-        layout.hint_url,
+    let new_profile = button(
+        i18n::t("win.new_profile"),
+        IDC_NEW_PROFILE,
+        layout.new_profile,
+        false,
     );
-    let label_drive = label("盘符：", IDC_LABEL_DRIVE, layout.label_drive);
+    let delete_profile = button(
+        i18n::t("win.delete_profile"),
+        IDC_DELETE_PROFILE,
+        layout.delete_profile,
+        false,
+    );
+    let label_name = label(i18n::t("win.label.name"), IDC_LABEL_NAME, layout.label_name);
+    let name_edit = edit("", IDC_NAME_EDIT, layout.name_edit);
+    let hint_name = label(i18n::t("win.hint.name"), IDC_HINT_NAME, layout.hint_name);
+    let label_url = label(i18n::t("win.label.url"), IDC_LABEL_URL, layout.label_url);
+    let url_edit = edit("", IDC_URL_EDIT, layout.url_edit);
+    let hint_url = label(i18n::t("win.hint.url"), IDC_HINT_URL, layout.hint_url);
+    let label_drive = label(
+        i18n::t("win.label.drive"),
+        IDC_LABEL_DRIVE,
+        layout.label_drive,
+    );
     let drive_combo = create_child(
         parent,
         hinstance,
@@ -384,11 +415,11 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         Some(layout.combo_total_h),
     );
     let hint_drive_mode = label(
-        "自动模式从 Z: 到 D: 选第一个空闲盘符",
+        i18n::t("win.hint.drive_mode"),
         IDC_HINT_DRIVE_MODE,
         layout.hint_drive_mode,
     );
-    let label_mode = label("默认挂载方式：", IDC_LABEL_MODE, layout.label_mode);
+    let label_mode = label(i18n::t("win.label.mode"), IDC_LABEL_MODE, layout.label_mode);
     let mode_combo = create_child(
         parent,
         hinstance,
@@ -400,9 +431,17 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         layout.mode_combo,
         Some(layout.combo_total_h),
     );
-    let label_username = label("用户名：", IDC_LABEL_USERNAME, layout.label_username);
+    let label_username = label(
+        i18n::t("win.label.username"),
+        IDC_LABEL_USERNAME,
+        layout.label_username,
+    );
     let username_edit = edit("", IDC_USERNAME_EDIT, layout.username_edit);
-    let label_password = label("密码：", IDC_LABEL_PASSWORD, layout.label_password);
+    let label_password = label(
+        i18n::t("win.label.password"),
+        IDC_LABEL_PASSWORD,
+        layout.label_password,
+    );
     let password_edit = create_child(
         parent,
         hinstance,
@@ -418,7 +457,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         parent,
         hinstance,
         "BUTTON",
-        "记住密码（使用当前用户 DPAPI 加密保存）",
+        i18n::t("win.remember"),
         tab | (BS_AUTOCHECKBOX as u32),
         0,
         IDC_REMEMBER_CHECK,
@@ -429,7 +468,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         parent,
         hinstance,
         "BUTTON",
-        "登录 Windows 后自动启动（最小化到托盘）",
+        i18n::t("win.autostart"),
         tab | (BS_AUTOCHECKBOX as u32),
         0,
         IDC_AUTOSTART_CHECK,
@@ -440,15 +479,31 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         parent,
         hinstance,
         "BUTTON",
-        "功能偏好",
+        i18n::t("win.group.preferences"),
         base | BS_GROUPBOX as u32,
         0,
         IDC_GROUP_PREFERENCES,
         layout.group_preferences,
         None,
     );
+    let label_language = label(
+        i18n::t("win.label.language"),
+        IDC_LABEL_LANGUAGE,
+        layout.label_language,
+    );
+    let language_combo = create_child(
+        parent,
+        hinstance,
+        "COMBOBOX",
+        "",
+        combo_style,
+        0,
+        IDC_LANGUAGE_COMBO,
+        layout.language_combo,
+        Some(layout.combo_total_h),
+    );
     let label_close_section = label(
-        "点击主窗口关闭按钮时：",
+        i18n::t("win.label.close_section"),
         IDC_LABEL_CLOSE_SECTION,
         layout.label_close_section,
     );
@@ -466,34 +521,43 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         )
     };
     let radio_close_ask = radio(
-        "每次询问（默认）",
+        i18n::t("win.radio.close_ask"),
         IDC_RADIO_CLOSE_ASK,
         layout.radio_close_ask,
     );
     let radio_close_minimize = radio(
-        "最小化到托盘（保持挂载与后台运行）",
+        i18n::t("win.radio.close_minimize"),
         IDC_RADIO_CLOSE_MINIMIZE,
         layout.radio_close_minimize,
     );
     let radio_close_exit = radio(
-        "直接关闭（安全卸载本实例挂载后退出）",
+        i18n::t("win.radio.close_exit"),
         IDC_RADIO_CLOSE_EXIT,
         layout.radio_close_exit,
     );
     let hint_preferences = label(
-        "选择即尽力保存到 ui.json；保存失败会回滚并提示。自启只由上方复选框显式写入 HKCU Run。",
+        i18n::t("win.hint.preferences"),
         IDC_HINT_PREFERENCES,
         layout.hint_preferences,
     );
-    let connect = button("连接", IDC_CONNECT, layout.connect, true);
-    let save_profile = button("保存配置", IDC_SAVE_PROFILE, layout.save_profile, false);
+    let connect = button(i18n::t("win.connect"), IDC_CONNECT, layout.connect, true);
+    let save_profile = button(
+        i18n::t("win.save_profile"),
+        IDC_SAVE_PROFILE,
+        layout.save_profile,
+        false,
+    );
     let hint_connect = label(
-        "仅在实际挂载成功后才会保存新输入的密码。",
+        i18n::t("win.hint.connect"),
         IDC_HINT_CONNECT,
         layout.hint_connect,
     );
 
-    let label_status = label("状态与消息", IDC_LABEL_STATUS, layout.label_status);
+    let label_status = label(
+        i18n::t("win.label.status"),
+        IDC_LABEL_STATUS,
+        layout.label_status,
+    );
     let status_style = tab
         | WS_VSCROLL
         | (ES_MULTILINE as u32)
@@ -535,9 +599,13 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
     );
     // 说明拆为两行单行静态文本：第一行区分自身源码 MIT 与发行二进制含 LGPL-3.0-only 组件；
     // 第二行说明 WinFsp 独立第三方与安装目录完整声明。两行都没有 WS_TABSTOP/SS_NOTIFY。
-    let license_note = label(LICENSE_BRIEF_NOTE, IDC_LICENSE_NOTE, layout.license_note);
+    let license_note = label(
+        crate::license::license_brief_note(),
+        IDC_LICENSE_NOTE,
+        layout.license_note,
+    );
     let license_third_party = label(
-        LICENSE_THIRD_PARTY_NOTE,
+        crate::license::license_third_party_note(),
         IDC_LICENSE_THIRD_PARTY,
         layout.license_third_party,
     );
@@ -546,7 +614,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         parent,
         hinstance,
         "STATIC",
-        about::PROJECT_REPO_LINK_TEXT,
+        about::project_repo_link_text(),
         text_style | SS_NOTIFY,
         0,
         IDC_ABOUT_REPO_LINK,
@@ -557,7 +625,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         parent,
         hinstance,
         "STATIC",
-        about::AUTHOR_GITHUB_LINK_TEXT,
+        about::author_github_link_text(),
         text_style | SS_NOTIFY,
         0,
         IDC_ABOUT_AUTHOR_LINK,
@@ -568,7 +636,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         parent,
         hinstance,
         "STATIC",
-        about::WINFSP_RS_LINK_TEXT,
+        about::winfsp_rs_link_text(),
         text_style | SS_NOTIFY,
         0,
         IDC_ABOUT_WINFSP_RS_LINK,
@@ -611,6 +679,8 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         page_subtitle,
         mount_summary,
         group_preferences,
+        label_language,
+        language_combo,
         label_close_section,
         radio_close_ask,
         radio_close_minimize,
@@ -949,23 +1019,86 @@ pub fn set_cue_banner(hwnd: HWND, text: &str) {
 
 /// 危险操作确认框：默认按钮为“否”。
 pub fn confirm_yes_no(owner: HWND, caption: &str, text: &str, warning: bool) -> bool {
+    const TD_BUTTON_CONFIRM_YES: i32 = 1003;
+    const TD_BUTTON_CONFIRM_NO: i32 = 1004;
     let caption_w = to_wide(caption);
     let text_w = to_wide(text);
-    let icon = if warning {
-        MB_ICONWARNING
+    // 不使用系统 MessageBox 的 MB_YESNO：其按钮文字跟随 Windows 显示语言，而不是应用内语言。
+    // 原生任务对话框使用应用语言资源中的“是/否”(Yes/No)，默认焦点仍为否。
+    let yes_w = to_wide(i18n::t("common.yes"));
+    let no_w = to_wide(i18n::t("common.no"));
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: TD_BUTTON_CONFIRM_YES,
+            pszButtonText: yes_w.as_ptr(),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: TD_BUTTON_CONFIRM_NO,
+            pszButtonText: no_w.as_ptr(),
+        },
+    ];
+    // SAFETY: TASKDIALOGCONFIG 为全零合法的 Win32 结构；所有字符串/按钮数组在调用期间存活。
+    let mut config: TASKDIALOGCONFIG = unsafe { std::mem::zeroed() };
+    config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
+    config.hwndParent = owner;
+    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    config.dwCommonButtons = 0;
+    config.pszWindowTitle = caption_w.as_ptr();
+    config.Anonymous1.pszMainIcon = if warning {
+        TD_WARNING_ICON
     } else {
-        MB_ICONQUESTION
+        TD_INFORMATION_ICON
     };
-    // SAFETY: 两个宽字符串在调用期间存活；owner 为当前线程的有效窗口。
-    let result = unsafe {
-        MessageBoxW(
-            owner,
-            text_w.as_ptr(),
-            caption_w.as_ptr(),
-            MB_YESNO | icon | MB_DEFBUTTON2,
+    config.pszContent = text_w.as_ptr();
+    config.cButtons = buttons.len() as u32;
+    config.pButtons = buttons.as_ptr();
+    config.nDefaultButton = TD_BUTTON_CONFIRM_NO;
+    let mut pressed: i32 = TD_BUTTON_CONFIRM_NO;
+    // SAFETY: owner 是本线程有效窗口；配置、按钮与所有宽字符串在调用期间有效。
+    let hr = unsafe {
+        TaskDialogIndirect(
+            &config,
+            &mut pressed,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
         )
     };
-    result == IDYES
+    hr == 0 && pressed == TD_BUTTON_CONFIRM_YES
+}
+
+/// 当前语言的五列表头文字。
+fn list_column_titles() -> [&'static str; 5] {
+    [
+        i18n::t("win.col.drive"),
+        i18n::t("win.col.mode"),
+        i18n::t("win.col.ownership"),
+        i18n::t("win.col.capacity"),
+        i18n::t("win.col.remote"),
+    ]
+}
+
+/// 切换语言后就地更新已有列的表头文字（保留列与行，不重建 ListView）。
+pub fn retitle_list_columns(list: HWND) {
+    if list.is_null() {
+        return;
+    }
+    for (index, title) in list_column_titles().iter().enumerate() {
+        let mut title_w = to_wide(title);
+        let mut column: LVCOLUMNW = unsafe { std::mem::zeroed() };
+        column.mask = LVCF_TEXT;
+        column.pszText = title_w.as_mut_ptr();
+        column.cchTextMax = title_w.len() as i32;
+        column.iSubItem = index as i32;
+        // SAFETY: title_w 与 column 在调用期间存活；LVM_SETCOLUMNW 只读取它们。
+        unsafe {
+            SendMessageW(
+                list,
+                LVM_SETCOLUMNW,
+                index as WPARAM,
+                &column as *const LVCOLUMNW as LPARAM,
+            );
+        }
+    }
 }
 
 /// 插入 v2 五列表头（首次创建 ListView 后调用）：盘符、方式、归属、真实容量文字、远程名称/URL。
@@ -973,7 +1106,7 @@ pub fn insert_list_columns(list: HWND, widths: [i32; 5]) {
     if list.is_null() {
         return;
     }
-    let titles = ["盘符", "方式", "归属", "容量", "远程名称"];
+    let titles = list_column_titles();
     for (index, (title, width)) in titles.iter().zip(widths.iter()).enumerate() {
         let mut title_w = to_wide(title);
         let mut column: LVCOLUMNW = unsafe { std::mem::zeroed() };
@@ -1034,14 +1167,12 @@ const TD_BUTTON_EXIT_DIRECTLY: i32 = 1002;
 /// 返回 None 表示对话框 API 失败（调用方保持窗口打开并提示重试）；任何非预期返回值按取消处理。
 pub fn ask_close_choice(owner: HWND) -> Option<AskOutcome> {
     let title = to_wide(winwebdav_core::APP_NAME);
-    let instruction = to_wide("要如何关闭 WinWebDAV？");
-    let content = to_wide(
-        "最小化到托盘：隐藏主窗口，程序、托盘图标和挂载继续运行。\n直接关闭：安全断开本应用挂载的驱动器并退出。\n取消：返回主窗口，不卸载任何内容。",
-    );
-    let verification_text = to_wide("记住我的选择");
-    let minimize_text = to_wide("最小化到托盘");
-    let exit_text = to_wide("直接关闭");
-    let cancel_text = to_wide("取消");
+    let instruction = to_wide(i18n::t("win.ask_close.instruction"));
+    let content = to_wide(i18n::t("win.ask_close.content"));
+    let verification_text = to_wide(i18n::t("win.ask_close.remember"));
+    let minimize_text = to_wide(i18n::t("win.ask_close.minimize"));
+    let exit_text = to_wide(i18n::t("win.ask_close.exit"));
+    let cancel_text = to_wide(i18n::t("win.ask_close.cancel"));
     let buttons = [
         TASKDIALOG_BUTTON {
             nButtonID: TD_BUTTON_MINIMIZE_TO_TRAY,

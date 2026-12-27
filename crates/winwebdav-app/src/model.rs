@@ -13,6 +13,17 @@ pub const WM_APP_TRAY: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP
 pub const IDM_TRAY_SHOW: u32 = 2001;
 pub const IDM_TRAY_RESTORE_ASK: u32 = 2002;
 pub const IDM_TRAY_EXIT: u32 = 2003;
+/// 右键菜单：切换开机自启（与设置页复选框共用同一注册表逻辑）。
+pub const IDM_TRAY_AUTOSTART: u32 = 2004;
+/// 右键菜单语言子菜单的命令 ID 起点：第 index 个已注册语言使用 BASE + index。
+pub const IDM_TRAY_LANGUAGE_BASE: u32 = 2100;
+
+/// 把托盘语言子菜单返回的命令 ID 解析为当前内嵌注册表中的语言索引。
+/// 非语言范围或超出已注册语言数量的命令返回 None；新增语言后自动扩展有效范围。
+pub fn tray_language_index(command: u32) -> Option<usize> {
+    let index = command.checked_sub(IDM_TRAY_LANGUAGE_BASE)? as usize;
+    (index < crate::i18n::locale_count()).then_some(index)
+}
 
 // 控件 ID：全部大于 1000，避免与 IDOK(1)/IDCANCEL(2) 冲突。
 pub const IDC_DRIVE_LIST: u16 = 1001;
@@ -85,6 +96,9 @@ pub const IDC_ABOUT_WINFSP_RS_LINK: u16 = 1222;
 pub const IDC_ABOUT_DETAIL: u16 = 1223;
 /// 设置页偏好分组框（纯视觉，不参与交互）。
 pub const IDC_GROUP_PREFERENCES: u16 = 1224;
+/// 设置页界面语言标签与下拉框。
+pub const IDC_LABEL_LANGUAGE: u16 = 1225;
+pub const IDC_LANGUAGE_COMBO: u16 = 1226;
 
 /// 主窗口四个页面；默认首页，顺序固定：首页 → 挂载 → 设置 → 关于。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -113,34 +127,32 @@ impl Page {
 
     /// 导航按钮短标签。
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Home => "首页",
-            Self::Mount => "挂载",
-            Self::Settings => "设置",
-            Self::About => "关于",
-        }
+        crate::i18n::t(match self {
+            Self::Home => "nav.home",
+            Self::Mount => "nav.mount",
+            Self::Settings => "nav.settings",
+            Self::About => "nav.about",
+        })
     }
 
     /// 页面标题。
     pub fn title(self) -> &'static str {
-        match self {
-            Self::Home => "首页 · 连接 WebDAV",
-            Self::Mount => "挂载管理",
-            Self::Settings => "设置",
-            Self::About => "关于 WinWebDAV",
-        }
+        crate::i18n::t(match self {
+            Self::Home => "page.home.title",
+            Self::Mount => "page.mount.title",
+            Self::Settings => "page.settings.title",
+            Self::About => "page.about.title",
+        })
     }
 
     /// 页面副标题/说明。
     pub fn subtitle(self) -> &'static str {
-        match self {
-            Self::Home => "选择已保存配置或填写连接信息；默认挂载方式与关闭偏好请在“设置”中调整。",
-            Self::Mount => "查看真实容量与归属；刷新、断开本应用自有挂载，或切换到所选驱动器。",
-            Self::Settings => {
-                "偏好保存在 ui.json；选择即尽力保存，失败会回滚并提示，不影响已有挂载。"
-            }
-            Self::About => "原生 Windows WebDAV 虚拟磁盘工具 · 开源许可、第三方声明与致谢。",
-        }
+        crate::i18n::t(match self {
+            Self::Home => "page.home.subtitle",
+            Self::Mount => "page.mount.subtitle",
+            Self::Settings => "page.settings.subtitle",
+            Self::About => "page.about.subtitle",
+        })
     }
 
     /// 从导航按钮 ID 解析目标页。
@@ -363,5 +375,26 @@ mod tests {
             assert_eq!(drive_combo_index(pref), index);
         }
         assert_eq!(drive_combo_index(DrivePreference::Auto), 0);
+    }
+
+    #[test]
+    fn tray_language_commands_map_only_to_registered_locales() {
+        let count = crate::i18n::locale_count();
+        assert!(count >= 2);
+        for index in 0..count {
+            assert_eq!(
+                tray_language_index(IDM_TRAY_LANGUAGE_BASE + index as u32),
+                Some(index)
+            );
+        }
+        assert_eq!(
+            tray_language_index(IDM_TRAY_LANGUAGE_BASE + count as u32),
+            None
+        );
+        assert_eq!(tray_language_index(IDM_TRAY_LANGUAGE_BASE - 1), None);
+        assert_eq!(tray_language_index(IDM_TRAY_AUTOSTART), None);
+        assert_eq!(tray_language_index(0), None);
+        assert_eq!(tray_language_index(u32::MAX), None);
+        assert_eq!(IDM_TRAY_LANGUAGE_BASE, 2100);
     }
 }

@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 winwebdav-core = { path = "../winwebdav-core" }
+# 多语言资源是随应用编译期内嵌的 JSON 文件；复用 workspace 已固定的 serde，不引入新的第三方版本。
+serde = { workspace = true }
+serde_json = { workspace = true }
 # GUI 通过 workspace 预置的 windows-sys 调用 Win32；所有所需特性均已在根 Cargo.toml 启用。
 # Win32_System_Registry：仅用于 HKCU Run 的 WinWebDAV 开机自启值（同 crate，不新增第三方依赖）。
 windows-sys = { workspace = true, features = ["Win32_System_Registry"] }
