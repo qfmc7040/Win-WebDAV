@@ -1,0 +1,18 @@
+[package]
+name = "winwebdav-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "WinWebDAV 原生 Win32 桌面应用（仅经 winwebdav-core 公共 API）"
+autobins = false
+
+[[bin]]
+name = "WinWebDAV"
+path = "src/main.rs"
+
+[dependencies]
+winwebdav-core = { path = "../winwebdav-core" }
+# GUI 通过 workspace 预置的 windows-sys 调用 Win32；所有所需特性均已在根 Cargo.toml 启用。
+# Win32_System_Registry：仅用于 HKCU Run 的 WinWebDAV 开机自启值（同 crate，不新增第三方依赖）。
+windows-sys = { workspace = true, features = ["Win32_System_Registry"] }

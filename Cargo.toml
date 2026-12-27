@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/winwebdav-core",
+    "crates/winwebdav-cli",
+    "crates/winwebdav-app",
+    "crates/winwebdav-fs",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.101"
+
+[workspace.dependencies]
+# 应用内 WinFsp 虚拟盘引擎（v2 默认挂载模式）；仅 core 依赖，app/cli 不直接链接。
+winwebdav-fs = { path = "crates/winwebdav-fs" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# 版本与特性由 t3 预置并写入 Cargo.lock；core 使用 WNet/DPAPI/文件系统，
+# app 使用 Win32 GUI/控件/GDI/Shell/DPI 相关命名空间。windows-sys 为纯 Rust FFI 绑定。
+windows-sys = { version = "0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_WNet",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# winfsp-sys 0.12.2 的仓库内补丁：预生成绑定 + 本地导入库，构建不依赖 libclang/bindgen。
+# 其中携带的 2.1 DLL 仅作链接辅助，不复制进 dist/安装包；运行时只加载官方安装的 WinFsp 2.2。
+[patch.crates-io]
+winfsp-sys = { path = "vendor/winfsp-sys" }

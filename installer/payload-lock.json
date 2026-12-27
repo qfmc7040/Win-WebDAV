@@ -1,0 +1,108 @@
+{
+ "schema": "winwebdav-installer-payload-lock/1",
+ "product": "WinWebDAV",
+ "version": "0.2.0",
+ "officialWinFspMsi": {
+  "fileName": "winfsp-2.2.26323.msi",
+  "size": 2220032,
+  "sha256": "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19"
+ },
+ "payloads": [
+  {
+   "resource": "WinWebDAV.payload.WinWebDAV.exe",
+   "source": "dist/WinWebDAV.exe",
+   "relativePath": "WinWebDAV.exe",
+   "role": "app-exe",
+   "size": 3103232,
+   "sha256": "a2704bd79c0a5fc93d021fe8452b8644f785e54993eed7ad7c4a2b7bc3b22039"
+  },
+  {
+   "resource": "WinWebDAV.payload.winwebdav-cli.exe",
+   "source": "dist/winwebdav-cli.exe",
+   "relativePath": "winwebdav-cli.exe",
+   "role": "cli-exe",
+   "size": 2791424,
+   "sha256": "f064eea7f5cdb63416005026c9e8b7d9b8827175c6cd50f6957b972274fc8716"
+  },
+  {
+   "resource": "WinWebDAV.payload.winfsp.msi",
+   "source": "vendor/winfsp/winfsp-2.2.26323.msi",
+   "relativePath": "vendor/winfsp/winfsp-2.2.26323.msi",
+   "role": "official-winfsp-msi",
+   "size": 2220032,
+   "sha256": "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19"
+  },
+  {
+   "resource": "WinWebDAV.payload.LICENSE",
+   "source": "LICENSE",
+   "relativePath": "LICENSE",
+   "role": "project-license",
+   "size": 1086,
+   "sha256": "a48be30e353c5f93fb1bd21c0b3f4dc7499e9875b78c61f5d02c011e00781436"
+  },
+  {
+   "resource": "WinWebDAV.payload.WinFsp-LICENSE.txt",
+   "source": "vendor/winfsp/LICENSE.txt",
+   "relativePath": "licenses/WinFsp-LICENSE.txt",
+   "role": "winfsp-license",
+   "size": 36658,
+   "sha256": "68ae2fa9d8e6110ebdc9a236beecf118e279f8a26530daf09c9e682c231f7879"
+  },
+  {
+   "resource": "WinWebDAV.payload.LGPL-3.0.txt",
+   "source": "installer/assets/licenses/LGPL-3.0.txt",
+   "relativePath": "licenses/LGPL-3.0.txt",
+   "role": "lgpl-3.0-text",
+   "size": 7652,
+   "sha256": "97628afebc60f026f5c2b25d7491c46a5c4ee61f693e7cfa07fbd2c03605979b"
+  },
+  {
+   "resource": "WinWebDAV.payload.GPL-3.0.txt",
+   "source": "installer/assets/licenses/GPL-3.0.txt",
+   "relativePath": "licenses/GPL-3.0.txt",
+   "role": "gpl-3.0-text",
+   "size": 34795,
+   "sha256": "05315fce6c35f79b8a35454828995fa26336f235895ac64557abc028f4ffcea2"
+  },
+  {
+   "resource": "WinWebDAV.payload.MIT.txt",
+   "source": "installer/assets/licenses/MIT.txt",
+   "relativePath": "licenses/MIT.txt",
+   "role": "mit-text",
+   "size": 1078,
+   "sha256": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0"
+  },
+  {
+   "resource": "WinWebDAV.payload.Apache-2.0.txt",
+   "source": "installer/assets/licenses/Apache-2.0.txt",
+   "relativePath": "licenses/Apache-2.0.txt",
+   "role": "apache-2.0-text",
+   "size": 10280,
+   "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+  },
+  {
+   "resource": "WinWebDAV.payload.Unicode-3.0.txt",
+   "source": "installer/assets/licenses/Unicode-3.0.txt",
+   "relativePath": "licenses/Unicode-3.0.txt",
+   "role": "unicode-3.0-text",
+   "size": 1995,
+   "sha256": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443"
+  },
+  {
+   "resource": "WinWebDAV.payload.THIRD-PARTY-NOTICES.txt",
+   "source": "installer/assets/THIRD-PARTY-NOTICES.txt",
+   "relativePath": "THIRD-PARTY-NOTICES.txt",
+   "role": "third-party-notices",
+   "size": 25510,
+   "sha256": "da2273c998635ebed7bd878579e606bfb72424350f70863abfde104304871fa9"
+  },
+  {
+   "resource": "WinWebDAV.payload.INSTALL.md",
+   "source": "installer/assets/INSTALL.md",
+   "relativePath": "INSTALL.md",
+   "role": "install-guide",
+   "size": 29726,
+   "sha256": "11d8235a6478d806f930ff66f77b65ad84c11a4360a4fc06d3fc76b7756f267c"
+  }
+ ]
+}

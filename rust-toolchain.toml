@@ -1,0 +1,8 @@
+# WinWebDAV v2 产品构建固定到 MSVC 工具链（WinFsp / windows crate 需要 MSVC 链接器）。
+# 原 t3 安装的 1.101.0-x86_64-pc-windows-gnu 仅保留在用户环境中，不再参与产品构建。
+# 显式写出完整目标三元组，rustup 直接按名称选用用户级已安装的 1.101.0-x86_64-pc-windows-msvc；
+# rustfmt/clippy 已随该工具链安装。依赖仍经项目级 .cargo/config.toml 的 rsproxy 镜像获取，缓存预热后可离线构建。
+[toolchain]
+channel = "1.101.0-x86_64-pc-windows-msvc"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

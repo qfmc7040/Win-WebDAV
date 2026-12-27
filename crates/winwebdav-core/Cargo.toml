@@ -1,0 +1,18 @@
+[package]
+name = "winwebdav-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "WinWebDAV 核心库：WNet/DPAPI 封装、URL/盘符/配置校验与挂载编排"
+
+[lib]
+name = "winwebdav_core"
+path = "src/lib.rs"
+
+[dependencies]
+# v2 默认挂载后端：应用内 WebDAV 引擎 + WinFsp 虚拟盘管理器（仅 core 依赖）。
+winwebdav-fs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+windows-sys = { workspace = true }

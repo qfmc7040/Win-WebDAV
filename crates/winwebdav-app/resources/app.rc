@@ -1,0 +1,3 @@
+// WinWebDAV 最终 exe 的内嵌清单资源：仅激活 Common Controls v6（TaskDialogIndirect / 视觉样式）。
+// 资源 ID 1、类型 24 (RT_MANIFEST)，与 Windows 加载器的应用清单约定一致。
+1 24 "winwebdav.manifest"

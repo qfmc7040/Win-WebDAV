@@ -1,0 +1,17 @@
+[package]
+name = "winwebdav-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "WinWebDAV 命令行工具（仅经 winwebdav-core 公共 API）"
+autobins = false
+
+[[bin]]
+name = "winwebdav-cli"
+path = "src/main.rs"
+
+[dependencies]
+winwebdav-core = { path = "../winwebdav-core" }
+# v2：仅用 SetConsoleCtrlHandler 处理 Ctrl+C/Ctrl+Break/控制台关闭以安全卸载自有虚拟盘。
+windows-sys = { workspace = true }

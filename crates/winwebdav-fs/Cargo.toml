@@ -1,0 +1,21 @@
+[package]
+name = "winwebdav-fs"
+description = "WinWebDAV 应用内 WebDAV 引擎与 WinFsp 虚拟盘（v2 默认挂载后端）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# 已并入根产品 workspace（t7）：版本/许可证继承 workspace.package；
+# winfsp-sys 的本地 patch 统一放在根 Cargo.toml [patch.crates-io]，离线构建使用根 Cargo.lock。
+[dependencies]
+winfsp = { version = "0.13.3", default-features = false, features = ["system", "delayload"] }
+winfsp-sys = { version = "0.12.2", features = ["system"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+roxmltree = "0.20"
+url = "2"
+base64 = "0.22"
+
+[build-dependencies]
+winfsp = { version = "0.13.3", default-features = false, features = ["system", "delayload"] }

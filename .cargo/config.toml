@@ -1,0 +1,25 @@
+# 仅对本项目生效的 Cargo 镜像配置；不修改用户级或系统级配置。
+# 工具链已安装到 %USERPROFILE%\.rustup 与 %USERPROFILE%\.cargo，直接运行即可。
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+git-fetch-with-cli = true
+
+# WinWebDAV v2（MSVC 迁移）：与迁移前的 GNU 产物保持一致，交付自包含的单文件 exe。
+# 静态链接 MSVC C 运行时（等价 /MT），避免新产物隐式依赖 VCRUNTIME140.dll / VC++ Redistributable；
+# 仅作用于目标产物，不影响 proc-macro/构建脚本等宿主工具；上面的 rsproxy 镜像与离线缓存策略不变。
+# WinFsp 2.2 延迟加载（t7）：winfsp crate 的 build.rs 链接参数只作用于它自己的目标，
+# 不会自动传给依赖它的最终 exe/测试；此处对全部目标二进制统一加 /DELAYLOAD 与 delayimp，
+# 使未安装 WinFsp 的机器上 WinWebDAV.exe / winwebdav-cli.exe 仍可启动并给出中文提示。
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/DELAYLOAD:winfsp-x64.dll",
+    "-C", "link-arg=delayimp.lib",
+    # 未引用 winfsp 的构建脚本/测试目标会得到无害的 LNK4199（已忽略 /DELAYLOAD）；只抑制该警告。
+    "-C", "link-arg=/IGNORE:4199",
+]
