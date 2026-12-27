@@ -156,8 +156,15 @@ jobs:
             Copy-Item -LiteralPath $src -Destination (Join-Path $dist $name)
           }
           $outDir = Join-Path $PWD 'target\ci-installer-out'
-          & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -PrereleaseSnapshot -OutputDir $outDir -IsccPath $env:ISCC_PATH
-          if ($LASTEXITCODE -ne 0) { throw "installer build failed ($LASTEXITCODE)" }
+          $installerLog = Join-Path $env:RUNNER_TEMP 'installer-build.log'
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -PrereleaseSnapshot -OutputDir $outDir -IsccPath $env:ISCC_PATH *> $installerLog
+          $installerExit = $LASTEXITCODE
+          Get-Content -LiteralPath $installerLog -Encoding utf8 | ForEach-Object { Write-Host $_ }
+          if ($installerExit -ne 0) {
+            $summary = ((Get-Content -LiteralPath $installerLog -Encoding utf8 | Select-Object -Last 12) -join ' | ') -replace '[\r\n]+', ' '
+            Write-Host "::error title=Installer build failed::$summary"
+            throw "installer build failed ($installerExit)"
+          }
           $setup = Join-Path $outDir 'WinWebDAV-Setup.exe'
           if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "missing installer artifact: $setup" }
           $info = Get-Item -LiteralPath $setup
