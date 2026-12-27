@@ -5,7 +5,7 @@
 ## 1. 交付物、签名与冻结哈希
 
 - 正式交付：`dist\WinWebDAV-Setup.exe`（单文件 Inno Setup，约 4.5 MB，LZMA2 压缩）；同时保留 `dist\WinWebDAV.exe` 与 `dist\winwebdav-cli.exe`。`winwebdav-vdisk.exe` 是开发自测工具，不进入安装包。
-- 系统：Windows 10 / 11 x64。安装 WinFsp 或写 Program Files、HKLM 卸载项、公共开始菜单时由 Inno Setup 管理员清单触发正常 UAC；不绕过 UAC、SmartScreen 或 Windows Installer 安全提示。应用运行时仍不提权、不写 HKLM/Program Files。
+- 系统：Windows 10 / 11 x64。安装 WinFsp 或写 Program Files、HKLM 卸载项、公共开始菜单或桌面快捷方式时由 Inno Setup 管理员清单触发正常 UAC；不绕过 UAC、SmartScreen 或 Windows Installer 安全提示。应用运行时仍不提权、不写 HKLM/Program Files。
 - **签名现状**：仓库无发行代码签名证书，安装器与两个应用 exe 未做 Authenticode 签名，Windows 可能显示“未知发布者”；请先核对发布记录 SHA-256，不要绕过安全提示。随附的官方 WinFsp MSI 保留其官方签名与全部原始字节。
 
 安装包 [Files] 内嵌（编译前由构建脚本按 payload-lock 校验 SHA-256/大小；运行时提取后再校验）：
@@ -45,14 +45,18 @@
     winfsp-2.2.26323.msi                 未经修改的官方 WinFsp 2.2 安装器原件（供校验/修复）
 ```
 
-### 开始菜单与可选启动
+### 快捷方式与可选启动
 
-公共开始菜单创建 `WinWebDAV` 文件夹（`{commonprograms}\WinWebDAV`）：`WinWebDAV` → `WinWebDAV.exe` 无参数正常主窗口；`WinWebDAV 命令行` → `winwebdav-cli.exe` 正常打开控制台。不创建桌面快捷方式；参数为空，绝不放 `--minimized-to-tray`。完成页有默认**不勾选**的“启动 WinWebDAV”可选启动（静默跳过）。卸载只删 Inno 创建的两个快捷方式，文件夹含其他文件时保留。
+公共开始菜单始终创建 `WinWebDAV` 文件夹（`{commonprograms}\WinWebDAV`）：`WinWebDAV` → `WinWebDAV.exe` 无参数正常主窗口；`WinWebDAV 命令行` → `winwebdav-cli.exe` 正常打开控制台。
+
+桌面快捷方式为可选，由用户在安装时确认：交互安装的“选择附加任务”页提供默认**不勾选**的“创建桌面快捷方式”，只有勾选后才创建 `{autodesktop}\WinWebDAV.lnk`，目标为 `{app}\WinWebDAV.exe`，不带参数；不勾选则不创建。静默安装默认同样不创建，需要时显式传入 `/TASKS="desktopicon"` 或 `/MERGETASKS="desktopicon"`。
+
+所有快捷方式参数为空，绝不放 `--minimized-to-tray`。完成页有默认**不勾选**的“启动 WinWebDAV”可选启动（静默跳过）。卸载自动删除 Inno 创建的两个开始菜单快捷方式以及（若创建过）桌面快捷方式；开始菜单文件夹含其他文件时保留。
 
 ## 3. 交互安装与升级
 
 1. 运行 `WinWebDAV-Setup.exe`；Inno 标准管理员清单请求 UAC，可取消且不写内容。
-2. 许可页显示 `THIRD-PARTY-NOTICES.txt`（首部含 WinFsp 完整版权句/仓库链接/GPLv3+FLOSS 例外/winfsp 与 winfsp-sys LGPL-3.0 及源码说明）；中文消息来自 Inno 自带 `ChineseSimplified.isl`。
+2. 许可页显示 `THIRD-PARTY-NOTICES.txt`（首部含 WinFsp 完整版权句/仓库链接/GPLv3+FLOSS 例外/winfsp 与 winfsp-sys LGPL-3.0 及源码说明）；中文消息来自 Inno 自带 `ChineseSimplified.isl`。“选择附加任务”页可确认是否创建桌面快捷方式，默认不勾选。
 3. `InitializeSetup` 只读检测 WinFsp 并写日志；`PrepareToInstall` 在复制应用文件**之前**安装/跳过 WinFsp（`4）。MSI 失败/取消/要求重启即中止整个安装并返回非零，不复制应用文件、不显示成功。
 4. 安装后 `CurStepChanged(ssPostInstall)` 用 SHA-256 逐个复核已安装载荷，不符报错。Inno 自动创建/更新同 AppId 卸载项与 `unins000.exe`。
 5. **升级**：Inno 以固定 AppId 识别旧版并按 `UsePreviousAppDir=yes` 保持同一目录；脚本在 `InitializeSetup` 拒绝 `/DIR=` 指向不同目录，因此不会静默留下失效的自启路径；拒绝降级。应用文件由 Inno 更新，不删改 `%APPDATA%\WinWebDAV`；安装器不写/不改/不重新启用 `HKCU\...\Run\WinWebDAV`；不自动转换旧映射、不新增自启。升级失败由 Inno 报错，不显示成功；用户数据保留。
@@ -94,7 +98,7 @@ Start-Process -FilePath .\WinWebDAV-Setup.exe -ArgumentList '/VERYSILENT','/SUPP
 (Get-Item .\WinWebDAV-Setup.exe).VersionInfo | Select-Object FileVersion,ProductVersion,ProductName,FileDescription
 ```
 
-常用 Inno 参数：`/SILENT`（进度条无提问）、`/VERYSILENT`（完全无界面，推荐脚本）、`/SUPPRESSMSGBOXES`、`/NORESTART`、`/NOCANCEL`、`/SP-`、`/LOG="文件"`、`/DIR="目录"`、`/NOICONS`、`/LANG=chinesesimplified`、`/LOADINF="/SAVEINF"`。脚本固定日志 `%TEMP%\WinWebDAV-Setup.log`（追加、每行带时间）；WinFsp MSI 详细日志 `%TEMP%\winfsp-msi.log`。
+常用 Inno 参数：`/SILENT`（进度条无提问）、`/VERYSILENT`（完全无界面，推荐脚本）、`/SUPPRESSMSGBOXES`、`/NORESTART`、`/NOCANCEL`、`/SP-`、`/LOG="文件"`、`/DIR="目录"`、`/NOICONS`、`/TASKS="desktopicon"` 或 `/MERGETASKS="desktopicon"`（显式创建桌面快捷方式；静默默认不创建）、`/LANG=chinesesimplified`、`/LOADINF="/SAVEINF"`。脚本固定日志 `%TEMP%\WinWebDAV-Setup.log`（追加、每行带时间）；WinFsp MSI 详细日志 `%TEMP%\winfsp-msi.log`。
 
 退出码采用 Inno Setup：0 成功；1 初始化失败；2 用户在实际安装前取消；3/4 安装阶段致命错误；5 用户安装中取消；7 准备安装（Preparing to Install）失败；8 安装失败；其他以 Inno 官方说明为准。脚本的 WinFsp 失败通过 `PrepareToInstall` 返回非空错误中止；在中文界面测试变体中实测进程退出码为 7（非零、不显示成功、未复制应用文件），不冒充原始 msiexec 码；具体 MSI 原因见脚本日志中的 `WINFSP MSI FAILED`。脚本日志包含 `WINFSP DECISION`、`WINFSP SKIP/WARNING/INSTALL`、`MSI COMMAND`、`msiexec exit code`、`INSTALL FILES VERIFIED`、`RESULT: SUCCESS action=INSTALL code=0` 或错误行。
 
@@ -114,7 +118,7 @@ Get-Content "$env:TEMP\WinWebDAV-Uninstall.log" -Tail 70
 Start-Process -FilePath "$env:ProgramFiles\WinWebDAV\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLEANUSERDATA=1','/LOG="C:\Temp\ww-inno-uninstall-clean.log"' -Verb RunAs -Wait
 ```
 
-- **Inno 自动移除**：`[Files]` 安装的载荷（两个 exe、LICENSE、INSTALL/声明/许可、`vendor\winfsp` 原始 MSI）、`unins000.exe`/`unins000.dat`、Inno 创建的开始菜单快捷方式与空文件夹、卸载注册项。只删自己安装的文件；用户放入的未知文件保留，目录非空则保留并在卸载日志说明。
+- **Inno 自动移除**：`[Files]` 安装的载荷（两个 exe、LICENSE、INSTALL/声明/许可、`vendor\winfsp` 原始 MSI）、`unins000.exe`/`unins000.dat`、Inno 创建的开始菜单快捷方式与空文件夹、桌面快捷方式（仅安装时选择了创建才存在）、卸载注册项。只删自己安装的文件；用户放入的未知文件保留，目录非空则保留并在卸载日志说明。
 - **共享 WinFsp 永不卸载**：脚本没有任何 `msiexec /x` 或删除 WinFsp 文件/服务/注册项代码；日志记录 `WINFSP KEEP`。需要移除请自行走官方 WinFsp 卸载流程。
 - **Run 值清理**（`CurUninstallStepChanged(usUninstall)`）：只读当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `WinWebDAV`；仅当 REG_SZ 数据解析出的 exe 路径等于 `{app}\WinWebDAV.exe`（如 `"<安装目录>\WinWebDAV.exe" --minimized-to-tray`）才删该值。其他程序/值/指向别处的同名值保留。若用其他管理员账户提权，仅清该管理员 hive；原用户残留需手动删除。安装器从不写 Run。测试变体用沙箱文件模拟，见 `8。
 - **运行中 GUI/CLI**：Inno 标准 Restart Manager 文件占用流程；正常退出 GUI 会安全卸载本实例虚拟盘。前台 CLI WinFsp 宿主请先在终端 `Ctrl+C` 正常退出；卸载器不跨进程卸载其他进程的虚拟盘、不强杀。文件占用导致失败时由 Inno 报错/中止。
@@ -148,7 +152,7 @@ Start-Process -FilePath "$env:ProgramFiles\WinWebDAV\unins000.exe" -ArgumentList
 # 产物 target\t8-inno-sandbox\build\WinWebDAV-Setup-sandbox.exe，不写入 dist
 ```
 
-测试变体以 `SANDBOX_TEST` 条件编译：`PrivilegesRequired=lowest`、`CreateUninstallRegKey=no`、`{app}` 默认 `<SandboxRoot>\ProgramFiles\WinWebDAV`、快捷方式 `<SandboxRoot>\StartMenu\Programs\WinWebDAV`、日志 `<SandboxRoot>\Logs\setup.log` / `uninstall.log`、Run 清理用 `<SandboxRoot>\SandboxHKCU-Run-WinWebDAV.txt` 模拟、用户数据 `<SandboxRoot>\UserProfile\AppData\Roaming\WinWebDAV`。仅测试变体识别：
+测试变体以 `SANDBOX_TEST` 条件编译：`PrivilegesRequired=lowest`、`CreateUninstallRegKey=no`、`{app}` 默认 `<SandboxRoot>\ProgramFiles\WinWebDAV`、快捷方式 `<SandboxRoot>\StartMenu\Programs\WinWebDAV`（可选桌面快捷方式写到 `<SandboxRoot>\Desktop\WinWebDAV.lnk`）、日志 `<SandboxRoot>\Logs\setup.log` / `uninstall.log`、Run 清理用 `<SandboxRoot>\SandboxHKCU-Run-WinWebDAV.txt` 模拟、用户数据 `<SandboxRoot>\UserProfile\AppData\Roaming\WinWebDAV`。仅测试变体识别：
 
 - `/SANDBOX-WINFSP=<none|older|same|newer|unknown>`：模拟检测结果；省略则真实只读扫描注册表。
 - `/SANDBOX-MSI-RESULT=<码>`：模拟 msiexec 退出码（默认 0）；测试变体**绝不启动真实 msiexec**。模拟成功只写日志，不是真实 Windows Installer/WinFsp 安装验证。
@@ -181,6 +185,10 @@ Get-FileHash "$env:ProgramFiles\WinWebDAV\WinWebDAV.exe","$env:ProgramFiles\WinW
 $ws=New-Object -ComObject WScript.Shell
 $ws.CreateShortcut("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\WinWebDAV\WinWebDAV.lnk") | Format-List TargetPath,Arguments,WorkingDirectory
 $ws.CreateShortcut("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\WinWebDAV\WinWebDAV 命令行.lnk") | Format-List TargetPath,Arguments,WorkingDirectory
+# 可选桌面快捷方式：上述 /VERYSILENT 未传 /TASKS，默认不应创建；交互安装勾选或静默追加 '/TASKS="desktopicon"' 后才应存在，目标为 WinWebDAV.exe 且参数为空
+$desktopLnk=Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'WinWebDAV.lnk'
+Test-Path $desktopLnk   # 默认静默安装应为 False
+if (Test-Path $desktopLnk) { $ws.CreateShortcut($desktopLnk) | Format-List TargetPath,Arguments,WorkingDirectory }
 Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -match '^WinWebDAV' | Format-List DisplayName,DisplayVersion,Publisher,InstallLocation,UninstallString,QuietUninstallString
 Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name WinWebDAV -ErrorAction SilentlyContinue  # 安装器不应新增
 Get-Service WinFsp.Launcher | Format-List Name,Status,StartType   # 保持运行，WinFsp 注册信息原样
@@ -201,6 +209,7 @@ Start-Process -FilePath "$env:ProgramFiles\WinWebDAV\unins000.exe" -ArgumentList
 Get-Content "$env:TEMP\WinWebDAV-Uninstall.log" -Tail 70
 Test-Path "$env:ProgramFiles\WinWebDAV"   # False（无未知残留时）
 Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\WinWebDAV" # False
+Test-Path $desktopLnk # False；若安装时选择了创建桌面快捷方式，卸载后也应删除
 Get-ChildItem $appData -Recurse -Force | Select-Object FullName,Length | ConvertTo-Json  # 数据仍在
 Get-Service WinFsp.Launcher | Format-List Name,Status,StartType   # WinFsp 仍保留运行；官方 WinFsp 注册项仍在
 # 若原先 Run\WinWebDAV 指向已安装 exe -> 应已删除；不得删除其他 Run 值

@@ -27,9 +27,11 @@
 | --- | ---: | --- |
 | [dist/WinWebDAV.exe](../dist/WinWebDAV.exe) | 3,283,456 | `7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758` |
 | [dist/winwebdav-cli.exe](../dist/winwebdav-cli.exe) | 2,971,136 | `fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3` |
-| [dist/WinWebDAV-Setup.exe](../dist/WinWebDAV-Setup.exe) | 4,837,634 | `195ddbf21973afb7e054b72722528fbc99e1a0ec3b99961b785d11ae9ac2d86f` |
+| [dist/WinWebDAV-Setup.exe](../dist/WinWebDAV-Setup.exe) | 4,838,079 | `9214f092c807e04a1dd14a735ef3abb1f80379bbd2cae3a2949d5ef1d65a3a71` |
 
 `installer/payload-lock.json`、`installer/WinWebDAV.iss` 与 `scripts/build-installer.ps1` 中应用/CLI 的尺寸与哈希已同步为以上数值；WinFsp MSI 与其他许可文本载荷保持原值。构建入口仍是 `scripts/build.ps1` 与 `scripts/build-installer.ps1`。
+
+后续为安装器增加可选桌面快捷方式时，只重新构建了 `dist/WinWebDAV-Setup.exe`（上表已更新其尺寸与哈希），GUI 与 CLI 未变；`installer/assets/INSTALL.md` 已同步说明，`installer/payload-lock.json` 中 install-guide 载荷的尺寸与哈希同步为 31,135 字节、`63a67d52076e19625d34011497e11dd10eb5aa577469ca4f21e8b8ba8f5fc671`。
 
 ## 验证与边界
 
@@ -38,4 +40,5 @@
 - PE 资源检查：主程序与 CLI 均含数值 ID 1 的图标组及 10 个图标帧，逐帧字节与生产 ICO 一致；主程序 `RT_MANIFEST` 的 Common Controls 内容保留。安装器内 10 帧亦逐帧一致。
 - 未启动发布版 GUI 做实机桌面截图；窗口/托盘的实际视觉观感未由自动化做像素级确认。正式安装器未实际安装到系统，安装后的 UAC/快捷方式外观未实机检查。
 - 本次构建使用本机 Inno Setup 7.2.0-preview-1，编译器提示预览版不适合作为生产分发；本次未签名，也未重新执行整个项目的历史验收套件。
+- 可选桌面快捷方式由 Inno `[Tasks]`/`[Icons]` 定义：沙箱变体实测静默默认不创建、显式 `/TASKS=desktopicon` 时创建指向 `WinWebDAV.exe` 且无参数的快捷方式、卸载后自动移除；真实管理员交互安装中的勾选与桌面显示未实机验证。
 - `release/WinWebDAV-v0.2.0/` 是历史冻结交付快照，未修改；当前 README、旧验证/评审文档及 `tests/v2/evidence/` 仍记录改图标前的 `a270…/f064…/baf4…` 哈希，不能再用来校验新的 dist 产物。

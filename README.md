@@ -62,6 +62,7 @@ Start-Process -FilePath .\dist\WinWebDAV-Setup.exe `
 ~~~
 
 - 应用与安装器目前**未做 Authenticode 签名**，UAC 可能提示“未知发布者”；官方 WinFsp MSI 保留原始签名。请从可信来源获取并核对哈希，不要绕过系统安全提示。
+- 交互安装的“选择附加任务”页会询问是否创建桌面快捷方式，默认**不勾选**；勾选后创建以正常主窗口启动的快捷方式（不带任何参数），不勾选则不创建。静默安装默认也不创建，需要时显式传入 <code>/TASKS="desktopicon"</code> 或 <code>/MERGETASKS="desktopicon"</code>。
 - 卸载入口为“设置 → 应用”中的 WinWebDAV 或安装目录的 <code>unins000.exe</code>。卸载默认**保留** <code>%APPDATA%\WinWebDAV</code> 用户数据，也**不会卸载共享的 WinFsp**；只有显式传入 <code>/CLEANUSERDATA=1</code> 才会清理白名单内的当前用户数据。
 - 完整的安装、静默参数、升级、卸载与回滚说明见 [安装说明](installer/assets/INSTALL.md) 与 [安装器脚本](installer/WinWebDAV.iss)。
 
@@ -203,6 +204,7 @@ cargo build --workspace --release --locked --offline
 ## 发布状态与验证范围
 
 - 当前 workspace 版本为 **0.2.0**。多语言、托盘与 README 更新属于源码变更；随后已选用新应用图标并重新构建 <code>dist/</code> 中的主程序、CLI 与安装器，同步更新了 <code>installer/payload-lock.json</code>、ISS 定义与构建脚本中的尺寸和哈希，详见[应用图标说明](docs/icon.md)。<code>release/WinWebDAV-v0.2.0/</code> 是历史冻结快照，未被改动。
+- 当前本地 <code>dist/WinWebDAV-Setup.exe</code> 已重新构建并包含可选桌面快捷方式，大小与 SHA-256 见[应用图标说明](docs/icon.md)。沙箱变体实测：静默默认不创建；显式传入 <code>/TASKS=desktopicon</code> 后创建指向 <code>WinWebDAV.exe</code> 且无参数的快捷方式；卸载自动移除。真实管理员交互安装中的勾选与桌面显示尚未实机验证。
 - 本次以单元/结构回归测试、本地重建与资源检查为证据：新图标重建时应用测试 106 项、CLI 测试 24 项通过，并校验了主程序、CLI 与安装器内嵌的图标资源。该次构建使用 Inno Setup 7.2.0 预览版且未签名，未把正式安装器实际安装到系统，也未做发布版 GUI 实机桌面截图与真实 UAC 验证；早先 v2 的完整验收结果**不自动适用于本次改动**，真实 WebDAV 服务联调等仍需在后续发布流程中验证。
 - 设计目标为 Windows 10/11 x64，实测环境为 Windows 11 x64；Windows 10、ARM64、x86 与其他 Windows 11 构建未验证。
 - 已知边界：CLI 与安装器保持既有中文文案，不随 GUI 语言切换；第三方声明原文按发布原件保留；当前仅内嵌 <code>zh-CN</code> 与 <code>en-US</code>，其他语言欢迎按上文贡献并需自行验证显示效果。

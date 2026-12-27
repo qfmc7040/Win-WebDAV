@@ -91,13 +91,22 @@ Source: "assets\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\winfsp\{#WinFspMsiName}"; DestDir: "{app}\vendor\winfsp"; Flags: ignoreversion
 
+[Tasks]
+; 默认不勾选；交互安装时由用户在“选择附加任务”页明确选择是否创建桌面快捷方式。
+; 静默安装默认不创建；需要时显式传 /TASKS="desktopicon" 或 /MERGETASKS="desktopicon"。
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
 [Icons]
 #ifdef SANDBOX_TEST
 Name: "{#SandboxRoot}\StartMenu\Programs\WinWebDAV\WinWebDAV"; Filename: "{app}\WinWebDAV.exe"; WorkingDir: "{app}"; Comment: "WinWebDAV — WebDAV 虚拟盘/网络驱动器"
 Name: "{#SandboxRoot}\StartMenu\Programs\WinWebDAV\WinWebDAV 命令行"; Filename: "{app}\winwebdav-cli.exe"; WorkingDir: "{app}"; Comment: "WinWebDAV 命令行（WebDAV 挂载/诊断）"
+; 测试变体只写到 SandboxRoot 下的 Desktop，不触碰真实桌面。
+Name: "{#SandboxRoot}\Desktop\WinWebDAV"; Filename: "{app}\WinWebDAV.exe"; WorkingDir: "{app}"; Comment: "WinWebDAV — WebDAV 虚拟盘/网络驱动器"; Tasks: desktopicon
 #else
 Name: "{commonprograms}\WinWebDAV\WinWebDAV"; Filename: "{app}\WinWebDAV.exe"; WorkingDir: "{app}"; Comment: "WinWebDAV — WebDAV 虚拟盘/网络驱动器"
 Name: "{commonprograms}\WinWebDAV\WinWebDAV 命令行"; Filename: "{app}\winwebdav-cli.exe"; WorkingDir: "{app}"; Comment: "WinWebDAV 命令行（WebDAV 挂载/诊断）"
+; 仅当用户勾选 desktopicon 任务时创建；普通启动、不带任何参数。
+Name: "{autodesktop}\WinWebDAV"; Filename: "{app}\WinWebDAV.exe"; WorkingDir: "{app}"; Comment: "WinWebDAV — WebDAV 虚拟盘/网络驱动器"; Tasks: desktopicon
 #endif
 
 [Run]
