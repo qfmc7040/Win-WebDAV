@@ -58,18 +58,23 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # 仓库的 .cargo/config.toml 面向本地 rsproxy 镜像；CI 改用 crates.io，仅影响依赖下载来源，
-          # Cargo.lock 中的版本与校验和仍由 --locked 严格约束。
-          $configPath = Join-Path $env:RUNNER_TEMP 'winwebdav-ci-cargo.toml'
-          @'
-          [source.crates-io]
-          replace-with = "ci-crates-io"
-
-          [source.ci-crates-io]
-          registry = "sparse+https://index.crates.io/"
-          '@ | Set-Content -LiteralPath $configPath -Encoding ascii
-          if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { throw 'failed to write CI cargo config' }
-          Write-Host "CI cargo config: $configPath"
+          # 仓库的 .cargo/config.toml 面向本地 rsproxy 镜像。托管 runner 上一次性检出无需保留镜像设置，
+          # 因此临时移除 [source.*] 替换段，改用官方 crates.io；保留下方 target rustflags（静态 CRT 与延迟加载）。
+          # 不能通过 --config 再次替换 crates-io：官方稀疏索引是内置源，重复声明会被 Cargo 拒绝。
+          # 该修改只发生在 runner 的工作副本中，不提交、不影响仓库内配置；版本与校验和仍由 --locked 严格约束。
+          $configPath = Join-Path $PWD '.cargo/config.toml'
+          $lines = @(Get-Content -LiteralPath $configPath -Encoding utf8)
+          $start = [Array]::IndexOf($lines, '[source.crates-io]')
+          $end = [Array]::IndexOf($lines, '[net]')
+          if ($start -lt 0 -or $end -le $start) { throw 'unexpected .cargo/config.toml layout; cannot switch to official crates.io' }
+          $patchedLines = @()
+          if ($start -gt 0) { $patchedLines += $lines[0..($start - 1)] }
+          $patchedLines += $lines[$end..($lines.Count - 1)]
+          $patched = ($patchedLines -join "`n") + "`n"
+          if ($patched -match '(?m)^\s*\[source\.' -or $patched -match 'replace-with') { throw 'source replacement still present after patching .cargo/config.toml' }
+          if ($patched -notmatch 'target-feature=\+crt-static' -or $patched -notmatch '/DELAYLOAD:winfsp-x64\.dll') { throw 'target rustflags were lost while patching .cargo/config.toml' }
+          Set-Content -LiteralPath $configPath -Value $patched -Encoding utf8 -NoNewline
+          Write-Host 'temporarily removed rsproxy source replacement; using official crates.io for this checkout'
 
       - name: Resolve version and release tag from commit
         id: meta
@@ -94,16 +99,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $ciConfig = Join-Path $env:RUNNER_TEMP 'winwebdav-ci-cargo.toml'
-          & cargo test --workspace --locked --config $ciConfig
+          & cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo test failed ($LASTEXITCODE)" }
 
       - name: Build release binaries
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $ciConfig = Join-Path $env:RUNNER_TEMP 'winwebdav-ci-cargo.toml'
-          & cargo build --workspace --release --locked --config $ciConfig
+          & cargo build --workspace --release --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed ($LASTEXITCODE)" }
           foreach ($name in @('WinWebDAV.exe', 'winwebdav-cli.exe')) {
             $path = Join-Path $PWD "target\release\$name"
