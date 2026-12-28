@@ -15,6 +15,7 @@ mod profile;
 mod secret;
 mod service;
 mod state;
+mod storage;
 mod url;
 mod v2;
 #[cfg(test)]
@@ -28,6 +29,11 @@ pub use profile::{ConnectionProfile, ProfileInput};
 pub use secret::{PasswordSource, SecretString};
 pub use service::{
     MountOutcome, MountRequest, MountWarning, UnmountOutcome, WebDavService, WinWebDavService,
+};
+pub use storage::{
+    locate_stored_data_dir, reset_data_dir, resolve_storage, resolve_storage_in, switch_data_dir,
+    StorageResolution, StorageSwitchOutcome, DEFAULT_DATA_SUBDIR, LEGACY_DATA_DIR_NAME,
+    STORAGE_LOCATOR_FILE,
 };
 pub use url::normalize_url;
 pub use v2::{

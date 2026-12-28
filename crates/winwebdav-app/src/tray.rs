@@ -5,8 +5,9 @@
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW,
+    NOTIFYICON_VERSION_4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
@@ -167,7 +168,8 @@ impl TrayIcon {
 
     fn icon_data(&self) -> NOTIFYICONDATAW {
         let mut data = self.base_data();
-        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        // NIF_SHOWTIP 让 Explorer 按 v4 协议使用标准提示计时；旧系统忽略该位。
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = self.callback_message;
         data.hIcon = self.icon;
         copy_utf16(&mut data.szTip, &self.tip);
@@ -177,9 +179,17 @@ impl TrayIcon {
     fn try_add(&mut self) -> bool {
         let data = self.icon_data();
         // SAFETY: data 在调用期间有效；Shell_NotifyIconW 只读取它。
-        let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
-        self.added = ok != 0;
-        self.added
+        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 };
+        if added {
+            // 优先使用 NOTIFYICON_VERSION_4：现代任务栏直接派发 NIN_SELECT / WM_CONTEXTMENU，
+            // 避免旧协议对单击的兼容性延迟；失败时保留旧协议回调（仍由 on_tray_callback 兼容）。
+            let mut version_data = self.base_data();
+            version_data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            // SAFETY: version_data 有效且已 NIM_ADD；仅设置本图标实例的回调协议版本。
+            let _ = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &version_data) };
+        }
+        self.added = added;
+        added
     }
 
     /// 启动时添加托盘图标（NIM_ADD）。失败只返回 false，不崩溃；TaskbarCreated/update_tip 可重试。

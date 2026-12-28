@@ -19,7 +19,6 @@ pub(crate) use crate::v2::{
     VirtualDiskBackend,
 };
 use crate::windows::{dpapi, random_bytes};
-use crate::APP_NAME;
 
 /// 一次挂载的完整请求。
 ///
@@ -81,19 +80,12 @@ pub struct WebDavService<B: MountBackend = WindowsBackend> {
 pub type WinWebDavService = WebDavService<WindowsBackend>;
 
 impl WebDavService<WindowsBackend> {
-    /// 生产入口：真实 WindowsBackend + 默认数据目录 %APPDATA%\WinWebDAV。
-    /// 目录不存在不报错；不自动创建文件。APPDATA 缺失、为空或非 Unicode 时返回 ConfigIo。
+    /// 生产入口：真实 WindowsBackend + 解析后的软件数据目录。
+    /// 默认位于安装目录 data\；首次启动自动从旧版 %APPDATA%\WinWebDAV 复制迁移。
+    /// 默认目录不可写时回退旧版用户目录，不阻断服务初始化。
     pub fn new() -> CoreResult<Self> {
-        let appdata = match std::env::var("APPDATA") {
-            Ok(value) if !value.is_empty() => value,
-            _ => {
-                return Err(CoreError::new(
-                    ErrorCode::ConfigIo,
-                    "无法定位用户配置目录：环境变量 APPDATA 缺失、为空或不是有效的 Unicode 字符串。",
-                ));
-            }
-        };
-        Self::with_data_dir(PathBuf::from(appdata).join(APP_NAME))
+        let data_dir = crate::storage::resolve_storage()?.data_dir;
+        Self::with_data_dir(data_dir)
     }
 
     /// 真实后端 + 显式数据目录（测试/工具隔离）；目录可以尚不存在，构造时不创建。

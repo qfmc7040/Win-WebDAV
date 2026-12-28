@@ -99,6 +99,16 @@ pub const IDC_GROUP_PREFERENCES: u16 = 1224;
 /// 设置页界面语言标签与下拉框。
 pub const IDC_LABEL_LANGUAGE: u16 = 1225;
 pub const IDC_LANGUAGE_COMBO: u16 = 1226;
+/// 设置页：启动后自动连接开关。
+pub const IDC_AUTO_CONNECT_CHECK: u16 = 1230;
+/// 设置页：软件数据目录标签、只读路径、选择与恢复默认按钮、说明。
+pub const IDC_LABEL_CACHE_DIR: u16 = 1231;
+pub const IDC_CACHE_DIR_EDIT: u16 = 1232;
+pub const IDC_CACHE_BROWSE: u16 = 1233;
+pub const IDC_CACHE_RESET: u16 = 1234;
+pub const IDC_HINT_CACHE: u16 = 1235;
+/// 关于页：霜蓝瓷白圆角自绘卡片（纯视觉）。
+pub const IDC_ABOUT_CARD: u16 = 1236;
 
 /// 主窗口四个页面；默认首页，顺序固定：首页 → 挂载 → 设置 → 关于。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

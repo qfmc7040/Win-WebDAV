@@ -2,13 +2,13 @@
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    DeleteObject, GetSysColor, GetSysColorBrush, InvalidateRect, SetBkMode, SetTextColor,
-    COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_WINDOWTEXT, HDC, HGDIOBJ, TRANSPARENT,
+    DeleteObject, InvalidateRect, SetBkColor, SetBkMode, SetTextColor, HDC, HGDIOBJ, TRANSPARENT,
 };
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::UI::Controls::{
@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::Controls::{
     LVM_ENSUREVISIBLE, LVM_GETNEXTITEM, LVM_INSERTITEMW, LVM_SETITEMSTATE, LVM_SETITEMTEXTW,
     LVNI_SELECTED, LVN_ITEMCHANGED, NMHDR, NM_DBLCLK,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{ShellExecuteW, NIN_SELECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow,
     PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
@@ -27,8 +27,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_QUERYENDSESSION, WM_RBUTTONUP,
 };
 use winwebdav_core::{
-    winfsp_availability, ConnectionProfile, CoreResult, DriveInfo, DrivePreference, MountMode,
-    ShutdownOutcome, UnmountOutcomeV2, WinFspAvailability, WinWebDavService, APP_VERSION,
+    switch_data_dir, winfsp_availability, ConnectionProfile, CoreResult, DriveInfo,
+    DrivePreference, MountMode, ShutdownOutcome, StorageResolution, UnmountOutcomeV2,
+    WinFspAvailability, WinWebDavService, APP_VERSION,
 };
 
 use crate::about;
@@ -53,6 +54,8 @@ use crate::win::{self, Controls};
 
 /// GetDriveTypeW 返回 DRIVE_REMOTE 的数值（windows-sys 将常量放在未启用的命名空间）。
 const DRIVE_TYPE_REMOTE: u32 = 4;
+/// NOTIFYICON_VERSION_4 的键盘激活回调（NIN_KEYSELECT = WM_USER + 1；windows-sys 0.59 未导出该名称）。
+const NIN_KEYSELECT_EVENT: u32 = 1025;
 
 thread_local! {
     /// 正在向 ListView 写入/选择条目时为 true；此期间同步到达的 WM_NOTIFY 一律忽略，
@@ -79,6 +82,8 @@ enum UiAction {
         autostart_checked: bool,
     },
     AskClose,
+    /// 在消息循环中打开原生文件夹选择器；期间不持有 AppState 借用。
+    PickCacheDirectory,
     MinimizeToTray,
     Exit(ExitTrigger),
     /// 后台 shutdown 已 clean 且 auto_remount 已清理；在 AppState 借用之外移除托盘/销毁窗口。
@@ -92,6 +97,8 @@ pub struct AppState {
     pub active_page: Page,
     pub dpi: u32,
     pub font: HGDIOBJ,
+    /// 品牌、页面标题和卡片标题共用的半粗体标题字体。
+    pub heading_font: HGDIOBJ,
     pub layout: Layout,
     pub controls: Controls,
     pub service: Option<Arc<WinWebDavService>>,
@@ -109,6 +116,8 @@ pub struct AppState {
     pub settings: UiSettings,
     /// ui.json 的唯一读写入口；APPDATA 不可用时仍为 None 路径的安全存储。
     pub store: UiStore,
+    /// 当前解析的软件数据目录（默认安装目录 data\\，含旧版迁移与回退信息）。
+    pub storage: Option<StorageResolution>,
     /// 启动时 ui.json 无效/不可持久化的非阻塞提示；在首次刷新结果后追加显示。
     pub startup_notice: Option<String>,
     /// 常驻通知区图标（NIM_ADD/NIM_MODIFY/NIM_DELETE 与 TaskbarCreated 恢复）。
@@ -122,6 +131,7 @@ pub struct AppState {
     pub close_dialog_active: bool,
     pub pending_tray_menu: bool,
     pub tray_menu_active: bool,
+    pub pending_pick_cache: bool,
     pub pending_show_window: bool,
     pub pending_exit_trigger: Option<ExitTrigger>,
     /// 启动模式：仅精确 --minimized-to-tray 时为 MinimizedToTray。
@@ -148,8 +158,12 @@ impl AppState {
         controls: Controls,
         queue: JobQueue,
         launch_mode: LaunchMode,
+        storage: Option<StorageResolution>,
     ) -> Self {
-        let (store, loaded) = UiStore::from_env();
+        let (store, loaded) = match &storage {
+            Some(resolved) => UiStore::with_data_dir(&resolved.data_dir),
+            None => UiStore::from_env(),
+        };
         // ui.json 已校验 language 必为已注册语言；先选定当前线程语言，再生成启动提示等全部文案。
         let _ = i18n::set_locale(&loaded.settings.language);
         let mut startup_notice = match &loaded.status {
@@ -162,12 +176,25 @@ impl AppState {
         if let Some(text) = autostart_notice(autostart_state) {
             append_startup_notice(&mut startup_notice, text);
         }
+        if let Some(resolved) = &storage {
+            if resolved.migrated_from_legacy {
+                let path = resolved.data_dir.display().to_string();
+                append_startup_notice(
+                    &mut startup_notice,
+                    tf("app.notice.storage_migrated", &[("path", &path)]),
+                );
+            }
+            if let Some(notice) = &resolved.notice {
+                append_startup_notice(&mut startup_notice, notice.clone());
+            }
+        }
         let taskbar_created_message = win::register_window_message("TaskbarCreated");
         Self {
             hwnd,
             active_page: Page::Home,
             dpi,
             font: std::ptr::null_mut(),
+            heading_font: std::ptr::null_mut(),
             layout,
             controls,
             service: None,
@@ -182,6 +209,7 @@ impl AppState {
             columns_ready: false,
             settings: loaded.settings,
             store,
+            storage,
             startup_notice,
             tray: TrayIcon::new(hwnd, model::WM_APP_TRAY),
             taskbar_created_message,
@@ -190,6 +218,7 @@ impl AppState {
             close_dialog_active: false,
             pending_tray_menu: false,
             tray_menu_active: false,
+            pending_pick_cache: false,
             pending_show_window: false,
             pending_exit_trigger: None,
             launch_mode,
@@ -211,6 +240,26 @@ impl AppState {
         self.apply_layout();
 
         let c = self.controls;
+        // 霜蓝线稿外观：品牌/页面标题/导航/瓷白卡片标题使用半粗体，建立清晰视觉层级。
+        let heading = win::create_heading_font(self.dpi);
+        if !heading.is_null() {
+            self.heading_font = heading as HGDIOBJ;
+            win::apply_font_to(
+                &[
+                    c.caption,
+                    c.page_title,
+                    c.nav_home,
+                    c.nav_mount,
+                    c.nav_settings,
+                    c.nav_about,
+                    c.group_drives,
+                    c.group_settings,
+                    c.group_preferences,
+                    c.about_card,
+                ],
+                heading,
+            );
+        }
         // 三个下拉框均按当前语言构建；盘符/挂载方式保留当前选择，语言框勾选当前语言。
         self.rebuild_drive_choices();
         self.rebuild_mode_choices();
@@ -223,6 +272,8 @@ impl AppState {
             c.autostart_check,
             self.autostart_state == AutostartState::Enabled,
         );
+        win::set_check(c.auto_connect_check, self.settings.auto_connect);
+        self.update_cache_path_text();
         // 关于页只读声明全文（编译期内嵌完整 THIRD-PARTY-NOTICES）与设置页单选初始回显。
         win::set_text(c.about_detail, &to_edit_text(&about::about_detail_text()));
         self.sync_close_action_controls();
@@ -373,7 +424,25 @@ impl AppState {
         win::set_text(c.label_password, t("win.label.password"));
         win::set_text(c.remember_check, t("win.remember"));
         win::set_text(c.autostart_check, t("win.autostart"));
+        win::set_text(c.auto_connect_check, t("win.auto_connect"));
         win::set_text(c.group_preferences, t("win.group.preferences"));
+        win::set_text(c.about_card, t("win.group.about"));
+        for card in [
+            c.group_drives,
+            c.group_settings,
+            c.group_preferences,
+            c.about_card,
+        ] {
+            // SAFETY: card 为当前线程创建的 owner-draw 卡片；文字变化后请求重绘标题。
+            unsafe {
+                InvalidateRect(card, std::ptr::null(), 1);
+            }
+        }
+        win::set_text(c.label_cache_dir, t("win.label.cache_dir"));
+        win::set_text(c.cache_browse, t("win.cache.browse"));
+        win::set_text(c.cache_reset, t("win.cache.reset"));
+        win::set_text(c.hint_cache, t("win.hint.cache"));
+        self.update_cache_path_text();
         win::set_text(c.label_language, t("win.label.language"));
         win::set_text(c.label_close_section, t("win.label.close_section"));
         win::set_text(c.radio_close_ask, t("win.radio.close_ask"));
@@ -459,6 +528,7 @@ impl AppState {
         win::place(c.password_edit, l.password_edit, None);
         win::place(c.remember_check, l.remember_check, None);
         win::place(c.autostart_check, l.autostart_check, None);
+        win::place(c.auto_connect_check, l.auto_connect_check, None);
         win::place(c.connect, l.connect, None);
         win::place(c.save_profile, l.save_profile, None);
         win::place(c.hint_connect, l.hint_connect, None);
@@ -472,11 +542,17 @@ impl AppState {
         win::place(c.group_preferences, l.group_preferences, None);
         win::place(c.label_language, l.label_language, None);
         win::place(c.language_combo, l.language_combo, combo_h);
+        win::place(c.label_cache_dir, l.label_cache_dir, None);
+        win::place(c.cache_dir_edit, l.cache_dir_edit, None);
+        win::place(c.cache_browse, l.cache_browse, None);
+        win::place(c.cache_reset, l.cache_reset, None);
+        win::place(c.hint_cache, l.hint_cache, None);
         win::place(c.label_close_section, l.label_close_section, None);
         win::place(c.radio_close_ask, l.radio_close_ask, None);
         win::place(c.radio_close_minimize, l.radio_close_minimize, None);
         win::place(c.radio_close_exit, l.radio_close_exit, None);
         win::place(c.hint_preferences, l.hint_preferences, None);
+        win::place(c.about_card, l.about_card, None);
         win::place(c.about_repo_link, l.about_repo_link, None);
         win::place(c.about_author_link, l.about_author_link, None);
         win::place(c.about_rs_link, l.about_rs_link, None);
@@ -537,6 +613,12 @@ impl AppState {
             c.label_mode,
             c.mode_combo,
             c.autostart_check,
+            c.auto_connect_check,
+            c.label_cache_dir,
+            c.cache_dir_edit,
+            c.cache_browse,
+            c.cache_reset,
+            c.hint_cache,
             c.label_close_section,
             c.radio_close_ask,
             c.radio_close_minimize,
@@ -550,6 +632,7 @@ impl AppState {
             c.license_url,
             c.license_note,
             c.license_third_party,
+            c.about_card,
             c.about_repo_link,
             c.about_author_link,
             c.about_rs_link,
@@ -585,12 +668,8 @@ impl AppState {
                 Page::Settings => c.nav_settings,
                 Page::About => c.nav_about,
             };
-            let text = if page == self.active_page {
-                format!("●  {}", page.label())
-            } else {
-                format!("    {}", page.label())
-            };
-            win::set_text(h, &text);
+            // 选中状态由 theme 的暖橙圆点与墨蓝底绘制，文本保持纯标签。
+            win::set_text(h, page.label());
             // SAFETY: h 为当前窗口导航按钮；文本/选中页变化后请求重绘 owner-draw 外观。
             unsafe {
                 InvalidateRect(h, std::ptr::null(), 1);
@@ -856,55 +935,75 @@ impl AppState {
 
     fn status_color(&self) -> u32 {
         match self.status_level {
-            StatusLevel::Normal => unsafe { GetSysColor(COLOR_WINDOWTEXT) },
-            StatusLevel::Info => rgb(0, 70, 160),
-            StatusLevel::Success => rgb(0, 108, 60),
-            StatusLevel::Warning => rgb(150, 82, 0),
-            StatusLevel::Error => rgb(176, 0, 32),
+            StatusLevel::Normal => theme::TEXT_BODY,
+            StatusLevel::Info => theme::INK_DARK,
+            StatusLevel::Success => theme::SUCCESS,
+            StatusLevel::Warning => theme::ORANGE_DARK,
+            StatusLevel::Error => theme::ERROR_RED,
         }
     }
 
-    /// 处理静态/只读控件的颜色查询：状态区按级别着色，其余跟随系统。
+    /// 处理静态/只读控件颜色：卡片内标签以瓷白为底、卡片外框架以霜雾蓝为底；
+    /// 状态区按级别使用墨蓝/青绿/暖橙/警示红，不使用与主题冲突的系统灰底。
     pub fn on_ctl_color(&self, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let hdc = wparam as HDC;
         let control = lparam as HWND;
-        let brush = unsafe { GetSysColorBrush(COLOR_BTNFACE) };
+        let c = self.controls;
+        // status_edit 无边框且与主背景同色；其余卡片外控件（品牌、页头、底部许可/状态标签）也使用主背景。
+        let outer = control.is_null()
+            || control == c.status_edit
+            || control == c.caption
+            || control == c.page_title
+            || control == c.page_subtitle
+            || control == c.label_status
+            || control == c.license_copyright
+            || control == c.license_url
+            || control == c.license_note
+            || control == c.license_third_party;
+        let (brush, background) = if outer {
+            (theme::app_background_brush(), theme::APP_BG)
+        } else {
+            (theme::card_brush(), theme::CARD_BG)
+        };
         if hdc.is_null() {
             return brush as LRESULT;
         }
-        let color = if control == self.controls.status_edit {
+        let color = if control == c.status_edit {
             self.status_color()
-        } else if control == self.controls.license_url
-            || control == self.controls.about_repo_link
-            || control == self.controls.about_author_link
-            || control == self.controls.about_rs_link
+        } else if control == c.license_url
+            || control == c.about_repo_link
+            || control == c.about_author_link
+            || control == c.about_rs_link
         {
-            // 可点击的固定 HTTPS 链接使用清晰链接蓝色，与普通说明文字区分。
-            rgb(0, 84, 166)
-        } else if control == self.controls.page_title {
-            rgb(20, 44, 92)
-        } else if control == self.controls.caption {
-            rgb(0, 84, 166)
-        } else if control == self.controls.page_subtitle
-            || control == self.controls.license_note
-            || control == self.controls.license_third_party
-            || control == self.controls.hint_url
-            || control == self.controls.hint_drive_mode
-            || control == self.controls.hint_name
-            || control == self.controls.hint_connect
-            || control == self.controls.hint_drive
-            || control == self.controls.hint_preferences
-            || control == self.controls.mount_summary
-            || control == self.controls.label_close_section
+            theme::LINK_BLUE
+        } else if control == c.caption {
+            theme::INK_DARK
+        } else if control == c.page_title {
+            theme::TEXT_NAVY
+        } else if control == c.label_close_section {
+            theme::INK_DARK
+        } else if control == c.page_subtitle
+            || control == c.license_note
+            || control == c.license_third_party
+            || control == c.hint_url
+            || control == c.hint_drive_mode
+            || control == c.hint_name
+            || control == c.hint_connect
+            || control == c.hint_drive
+            || control == c.hint_preferences
+            || control == c.hint_cache
+            || control == c.mount_summary
+            || control == c.label_status
         {
-            rgb(80, 88, 102)
-        } else if win::is_enabled(control) {
-            unsafe { GetSysColor(COLOR_WINDOWTEXT) }
+            theme::MUTED
+        } else if control == c.status_edit || win::is_enabled(control) {
+            theme::TEXT_BODY
         } else {
-            unsafe { GetSysColor(COLOR_GRAYTEXT) }
+            theme::MUTED_LIGHT
         };
-        // SAFETY: hdc 由系统在 WM_CTLCOLORSTATIC 中提供，仅在本次调用内使用。
+        // SAFETY: hdc 由系统在 WM_CTLCOLOR* 中提供，仅在本次调用内使用。
         unsafe {
+            SetBkColor(hdc, background);
             SetBkMode(hdc, TRANSPARENT as i32);
             SetTextColor(hdc, color);
         }
@@ -916,7 +1015,11 @@ impl AppState {
         if let Some(service) = &self.service {
             return Some(Arc::clone(service));
         }
-        match WinWebDavService::new() {
+        let created = match &self.storage {
+            Some(resolved) => WinWebDavService::with_data_dir(&resolved.data_dir),
+            None => WinWebDavService::new(),
+        };
+        match created {
             Ok(service) => {
                 let service = Arc::new(service);
                 self.service = Some(Arc::clone(&service));
@@ -1002,6 +1105,11 @@ impl AppState {
         win::enable(c.remember_check, !busy);
         win::enable(c.connect, !busy);
         win::enable(c.save_profile, !busy);
+        win::enable(c.auto_connect_check, !busy);
+        // 更改数据目录会重建服务，必须先确保没有任何由本实例托管的盘符。
+        let can_switch_dir = !busy && !self.drives.iter().any(|drive| drive.managed);
+        win::enable(c.cache_browse, can_switch_dir);
+        win::enable(c.cache_reset, can_switch_dir);
         // 语言切换只改界面与 ui.json.language，不触碰挂载；后台任务进行中与退出阶段仍可切换。
         win::enable(c.language_combo, !self.exit.is_exiting());
     }
@@ -1245,6 +1353,127 @@ impl AppState {
             StatusLevel::Info
         };
         self.set_status(level, &text);
+    }
+
+    /// 刷新设置页显示的当前软件数据目录。
+    fn update_cache_path_text(&self) {
+        let path = self
+            .storage
+            .as_ref()
+            .map(|resolved| resolved.data_dir.display().to_string())
+            .unwrap_or_default();
+        win::set_text(self.controls.cache_dir_edit, &path);
+    }
+
+    /// 用户切换“启动后自动连接”：立即原子保存 ui.json.auto_connect；失败回滚复选框与内存值。
+    fn on_auto_connect_toggled(&mut self) {
+        let c = self.controls;
+        if self.pending.is_some() || self.exit.is_exiting() {
+            win::set_check(c.auto_connect_check, self.settings.auto_connect);
+            return;
+        }
+        let desired = win::get_check(c.auto_connect_check);
+        let previous = self.settings.auto_connect;
+        if desired == previous {
+            win::set_check(c.auto_connect_check, previous);
+            return;
+        }
+        let mut candidate = self.settings.clone();
+        candidate.auto_connect = desired;
+        match self.store.save(&candidate) {
+            Ok(()) => {
+                self.settings = candidate;
+                self.startup_notice = None;
+                let key = if desired {
+                    "app.status.auto_connect_enabled"
+                } else {
+                    "app.status.auto_connect_disabled"
+                };
+                self.set_status(StatusLevel::Info, t(key));
+            }
+            Err(error) => {
+                self.settings.auto_connect = previous;
+                win::set_check(c.auto_connect_check, previous);
+                let text = tf(
+                    "app.status.auto_connect_failed",
+                    &[("error", &error.to_string())],
+                );
+                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+            }
+        }
+    }
+
+    /// 切换软件数据目录：复制当前数据或接管目标已有数据，立即重载设置并重建核心服务。
+    /// 仅在没有任何在途任务与本应用托管挂载时调用，避免旧服务析构误卸载正在使用的盘符。
+    fn apply_data_dir_target(&mut self, target: &Path) {
+        if self.pending.is_some() {
+            self.set_status(StatusLevel::Warning, t("app.status.cache_busy"));
+            return;
+        }
+        if self.exit.is_exiting() {
+            return;
+        }
+        if self.drives.iter().any(|drive| drive.managed) {
+            self.show_status_and_balloon(StatusLevel::Warning, t("app.status.cache_busy"), true);
+            return;
+        }
+        // 切换是显式设置修改：先尽力把当前内存设置保存到旧目录，再让核心复制到新目录。
+        let _ = self.store.save(&self.settings);
+        let outcome = match switch_data_dir(target) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let detail = sanitize_inline(&i18n::core_error_text(&error));
+                let text = tf("app.status.cache_switch_failed", &[("error", &detail)]);
+                self.show_status_and_balloon(StatusLevel::Error, &text, true);
+                return;
+            }
+        };
+        let switched_existing = outcome.switched_existing;
+        let resolved = outcome.resolution;
+        let (new_store, loaded) = UiStore::with_data_dir(&resolved.data_dir);
+        let load_warning = match &loaded.status {
+            LoadStatus::Invalid(error) => Some(messages::format_settings_invalid(*error).text),
+            LoadStatus::Unavailable => Some(messages::format_settings_unavailable().text),
+            LoadStatus::Missing | LoadStatus::Loaded => None,
+        };
+        self.storage = Some(resolved.clone());
+        self.store = new_store;
+        self.settings = loaded.settings.clone();
+        self.startup_notice = load_warning.clone();
+        // 此刻没有托管挂载或后台任务：安全释放旧服务，后续操作全部使用新目录。
+        self.service = None;
+        if switched_existing {
+            self.profiles.clear();
+            self.selected_profile_id = None;
+        }
+        if let Some(index) = i18n::index_of(&self.settings.language) {
+            let _ = i18n::set_current(index);
+        }
+        win::set_check(self.controls.auto_connect_check, self.settings.auto_connect);
+        self.sync_mode_combo();
+        self.sync_close_action_controls();
+        self.rebuild_profile_combo();
+        self.retranslate_ui();
+        let path_text = resolved.data_dir.display().to_string();
+        let key = if switched_existing {
+            "app.status.cache_existing_switched"
+        } else {
+            "app.status.cache_switched"
+        };
+        let confirmation = tf(key, &[("path", &path_text)]);
+        // 新服务从新目录加载配置与凭据；后台刷新完成后仍保留本次切换的最终提示。
+        if self.acquire_service().is_some() {
+            self.begin_refresh();
+            // 刷新结果会覆盖状态区，因此把切换确认同时放入启动提示并在刷新后显示。
+            if let Some(warning) = load_warning {
+                self.startup_notice = Some(format!("{warning}\n{confirmation}"));
+            } else {
+                self.startup_notice = Some(confirmation);
+            }
+            if self.pending.is_some() {
+                self.set_status(StatusLevel::Info, t("app.status.refreshing"));
+            }
+        }
     }
 
     /// 将模式下拉框与 settings.default_mount_mode 同步（初始、保存成功、失败回滚共用）。
@@ -1615,6 +1844,10 @@ impl AppState {
             self.on_autostart_toggled();
             return;
         }
+        if id == model::IDC_AUTO_CONNECT_CHECK {
+            self.on_auto_connect_toggled();
+            return;
+        }
         if id == model::IDC_LICENSE_URL {
             // SS_NOTIFY 静态文本的 STN_CLICKED 与 BN_CLICKED 同为 0；仅真实鼠标点击进入此分支。
             // 自动化探针只读文本/样式，不发送本命令，避免打开浏览器或联网。
@@ -1632,6 +1865,15 @@ impl AppState {
             model::IDC_DELETE_PROFILE => self.begin_delete_profile(),
             model::IDC_DISCONNECT => self.begin_disconnect(),
             model::IDC_OPEN_EXPLORER => self.begin_open_explorer(),
+            model::IDC_CACHE_BROWSE if !self.drives.iter().any(|drive| drive.managed) => {
+                self.pending_pick_cache = true;
+            }
+            model::IDC_CACHE_RESET if !self.drives.iter().any(|drive| drive.managed) => {
+                if let Some(resolved) = self.storage.as_ref() {
+                    let target = resolved.default_dir.clone();
+                    self.apply_data_dir_target(&target);
+                }
+            }
             // 复选框点击只改变掩码状态，无需额外处理。
             _ => {}
         }
@@ -2024,11 +2266,10 @@ impl AppState {
         }
     }
 
-    /// 启动后的首个后台任务：仅 --minimized-to-tray 且 ui.json 有效并含记录时执行 5C 后台阶段；
-    /// 普通启动或无需自动重挂时沿用原只读刷新（不触发、不清空 auto_remount）。
+    /// 启动后的首个后台任务：自动连接开关开启且 ui.json 含上次成功记录时，开机自启与手动打开
+    /// 都会在后台重连（默认关闭）；关闭或没有记录时沿用只读刷新（不触发、不清空 auto_remount）。
     pub fn begin_startup_refresh(&mut self) {
-        if self.launch_mode == LaunchMode::MinimizedToTray && !self.settings.auto_remount.is_empty()
-        {
+        if self.settings.auto_connect && !self.settings.auto_remount.is_empty() {
             if self.pending.is_some() {
                 return;
             }
@@ -2211,11 +2452,15 @@ impl AppState {
     }
 
     /// Shell_NotifyIconW 回调：只记录意图，真正的菜单/恢复动作由消息循环在借用之外执行。
+    ///
+    /// NOTIFYICON_VERSION_4 的 lParam 低 16 位为事件码、高 16 位为图标 ID；旧协议低 16 位同样是事件。
+    /// 同时兼容 v4 的 NIN_SELECT / NIN_KEYSELECT 与旧协议的 WM_LBUTTONUP / WM_LBUTTONDBLCLK。
     fn on_tray_callback(&mut self, lparam: LPARAM) {
         let event = (lparam as usize & 0xFFFF) as u32;
         match event {
-            // 左键单击（以及双击中的松开事件）直接打开主窗口，不弹菜单；退出阶段忽略。
-            WM_LBUTTONUP | WM_LBUTTONDBLCLK if !self.exit.is_exiting() => {
+            NIN_SELECT | NIN_KEYSELECT_EVENT | WM_LBUTTONUP | WM_LBUTTONDBLCLK
+                if !self.exit.is_exiting() =>
+            {
                 // 若对话框/菜单正在模态，恢复动作由消息循环在借用之外执行。
                 self.pending_show_window = true;
             }
@@ -2320,9 +2565,14 @@ impl AppState {
         if self.exit.is_exiting() {
             self.pending_show_window = false;
             self.pending_tray_menu = false;
+            self.pending_pick_cache = false;
             self.pending_close_request = false;
             self.pending_exit_trigger = None;
             return None;
+        }
+        if self.pending_pick_cache {
+            self.pending_pick_cache = false;
+            return Some(UiAction::PickCacheDirectory);
         }
         if let Some(trigger) = self.pending_exit_trigger.take() {
             if self.pending.is_some() {
@@ -2391,6 +2641,32 @@ impl AppState {
             }
             self.font = new_font as HGDIOBJ;
         }
+        let new_heading = win::create_heading_font(new_dpi);
+        if !new_heading.is_null() {
+            let c = self.controls;
+            win::apply_font_to(
+                &[
+                    c.caption,
+                    c.page_title,
+                    c.nav_home,
+                    c.nav_mount,
+                    c.nav_settings,
+                    c.nav_about,
+                    c.group_drives,
+                    c.group_settings,
+                    c.group_preferences,
+                    c.about_card,
+                ],
+                new_heading,
+            );
+            if !self.heading_font.is_null() {
+                // SAFETY: 旧标题字体由本状态创建，切换完全部控件后释放。
+                unsafe {
+                    DeleteObject(self.heading_font);
+                }
+            }
+            self.heading_font = new_heading as HGDIOBJ;
+        }
         self.dpi = new_dpi;
         self.layout = Layout::new(new_dpi);
         self.apply_layout();
@@ -2422,6 +2698,13 @@ impl AppState {
                 DeleteObject(self.font);
             }
             self.font = std::ptr::null_mut();
+        }
+        if !self.heading_font.is_null() {
+            // SAFETY: 子控件此时已销毁，标题字体由本状态独占，可安全释放。
+            unsafe {
+                DeleteObject(self.heading_font);
+            }
+            self.heading_font = std::ptr::null_mut();
         }
         // SAFETY: 通知消息循环在主窗口销毁后退出。
         unsafe {
@@ -2553,6 +2836,13 @@ pub fn pump_ui_actions(state_ptr: *mut AppState) -> bool {
                 let hwnd = unsafe { (*state_ptr).hwnd };
                 show_main_window_now(hwnd);
             }
+            UiAction::PickCacheDirectory => {
+                let owner = unsafe { (*state_ptr).hwnd };
+                if let Some(path) = win::pick_folder(owner, t("win.cache.dialog_title")) {
+                    let state = unsafe { &mut *state_ptr };
+                    state.apply_data_dir_target(&path);
+                }
+            }
             UiAction::MinimizeToTray => {
                 let _ = unsafe { minimize_to_tray_now(state_ptr) };
             }
@@ -2651,10 +2941,6 @@ fn append_startup_notice(slot: &mut Option<String>, text: String) {
         }
         None => *slot = Some(text),
     }
-}
-
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
 fn upsert_profile(cache: &mut Vec<ConnectionProfile>, saved: &ConnectionProfile) {
@@ -2773,7 +3059,7 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             0
         }
         WM_CTLCOLORSTATIC => state.on_ctl_color(wparam, lparam),
-        WM_DRAWITEM => theme::draw_nav_button(wparam, lparam, state.active_page),
+        WM_DRAWITEM => theme::draw_item(wparam, lparam, state.active_page),
         WM_CLOSE => {
             // 只记录关闭意图；决策、任务对话框与安全退出在消息循环中、释放 AppState 借用后执行。
             if !state.close_dialog_active && !state.exit.is_exiting() {

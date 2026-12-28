@@ -195,7 +195,7 @@ impl VirtualDiskBackend for FakeFs {
             }
             None => (b'D'..=b'Z')
                 .rev()
-                .map(|letter| DiskDrive::parse(&letter.to_string()).unwrap())
+                .map(|letter| DiskDrive::parse(&(letter as char).to_string()).unwrap())
                 .find(|drive| !state.disks.contains_key(drive))
                 .ok_or_else(|| FsError::new(FsErrorKind::NoFreeDriveLetter, "没有空闲盘符"))?,
         };
@@ -993,4 +993,72 @@ fn shutdown_checks_winfsp_ledger_and_stays_nonclean_if_backend_ownership_is_miss
         fs.state().unmount_calls.is_empty(),
         "重复 shutdown 仍应只核验账本并保留失败，不触碰外部卷"
     );
+}
+
+#[test]
+fn multiple_winfsp_disks_mount_simultaneously_and_unmount_independently() {
+    let (svc, _dir, wnet, fs) = service("multi-disk-coexist");
+    let mut first = request(MountMode::WinFsp);
+    first.url = "https://dav.example.test/team-a".to_owned();
+    first.drive = Some(DriveLetter::parse("W").unwrap());
+    let first_out = svc.mount_v2(&first).unwrap();
+    assert_eq!(first_out.drive.to_string(), "W:");
+
+    // 第二个盘使用自动盘符：必须避开已挂载的 W:，而不是把 W: 替换或要求先断开第一个盘。
+    let mut second = request(MountMode::WinFsp);
+    second.url = "https://dav.example.test/team-b".to_owned();
+    second.username = "bob".to_owned();
+    second.drive = None;
+    let second_out = svc.mount_v2(&second).unwrap();
+    assert_ne!(second_out.drive, first_out.drive);
+    assert_eq!(second_out.drive.to_string(), "Z:");
+
+    let drives = svc.list_drives().unwrap();
+    assert_eq!(
+        drives
+            .iter()
+            .map(|d| d.drive.to_string())
+            .collect::<Vec<_>>(),
+        vec!["W:", "Z:"]
+    );
+    assert!(drives
+        .iter()
+        .all(|d| d.managed && d.mode == MountMode::WinFsp));
+    assert_eq!(
+        drives
+            .iter()
+            .map(|d| d.remote_name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "https://dav.example.test/team-a",
+            "https://dav.example.test/team-b"
+        ]
+    );
+    assert!(
+        wnet.state().connect_calls.is_empty(),
+        "WinFsp 多盘不得写入 WNet"
+    );
+
+    // 再次显式占用 W: 必须失败，并且不能影响已经挂载的两个盘。
+    let duplicate = svc.mount_v2(&first).unwrap_err();
+    assert_eq!(duplicate.code, ErrorCode::DriveInUse);
+    assert_eq!(svc.list_drives().unwrap().len(), 2);
+
+    // 卸载其中一个盘，另一个仍保持连接和归属。
+    let removed = svc.unmount_v2(first_out.drive).unwrap();
+    assert_eq!(removed.drive, first_out.drive);
+    let remaining = svc.list_drives().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].drive, second_out.drive);
+    assert!(remaining[0].managed);
+    assert_eq!(remaining[0].remote_name, "https://dav.example.test/team-b");
+    assert!(!fs.state().disks.contains_key(&dd("W:")));
+    assert!(fs.state().disks.contains_key(&dd("Z:")));
+
+    // 安全退出会卸载剩余的全部本实例盘符。
+    let shutdown = svc.shutdown().unwrap();
+    assert!(shutdown.is_clean());
+    assert_eq!(shutdown.unmounted.len(), 1);
+    assert_eq!(shutdown.unmounted[0].drive, second_out.drive);
+    assert!(svc.list_drives().unwrap().is_empty());
 }

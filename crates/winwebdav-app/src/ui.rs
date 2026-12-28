@@ -5,7 +5,7 @@ use std::mem::size_of;
 use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{UpdateWindow, COLOR_BTNFACE, HBRUSH};
+use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwareness, SetProcessDpiAwarenessContext,
@@ -29,6 +29,7 @@ use crate::app::{pump_ui_actions, wnd_proc, AppState};
 use crate::autostart::LaunchMode;
 use crate::layout::Layout;
 use crate::model;
+use crate::theme;
 use crate::util::to_wide;
 use crate::win::{self, Controls};
 
@@ -75,7 +76,7 @@ fn register_window_class(
         hInstance: hinstance,
         hIcon: icon,
         hCursor: cursor,
-        hbrBackground: (COLOR_BTNFACE + 1) as usize as HBRUSH,
+        hbrBackground: theme::app_background_brush(),
         lpszMenuName: std::ptr::null(),
         lpszClassName: class_name.as_ptr(),
         hIconSm: icon_small,
@@ -190,6 +191,9 @@ pub fn run_gui() -> Result<(), String> {
     let layout = Layout::new(dpi);
     let controls = win::create_controls(hwnd, hinstance, &layout);
     let queue = Arc::new(Mutex::new(VecDeque::new()));
+    // 在创建界面状态前解析数据目录：首次运行会把旧版 %APPDATA% 数据复制到安装目录 data\，
+    // 不可写时回退旧目录；解析失败时仍让界面以不可持久化的内存默认值启动并给出提示。
+    let resolved_storage = winwebdav_core::resolve_storage().ok();
     let mut state = Box::new(AppState::new(
         hwnd,
         dpi,
@@ -197,6 +201,7 @@ pub fn run_gui() -> Result<(), String> {
         controls,
         queue,
         launch_mode,
+        resolved_storage,
     ));
     state.initialize();
     let state_ptr = Box::into_raw(state);

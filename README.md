@@ -28,10 +28,12 @@
 - **四页原生界面**：首页连接 WebDAV；挂载页查看盘符、归属、真实容量并一键打开资源管理器；设置页管理偏好；关于页离线查看许可与第三方声明。
 - **两种挂载模式**：应用内 WinFsp 虚拟盘（默认）或显式 WebClient 兼容模式。
 - **真实容量**：服务端提供有效配额时显示总计 / 已用 / 可用；无法确定时明确显示“容量未知”，绝不用本地磁盘容量或占位值冒充。
-- **托盘常驻**：左键单击打开主窗口；右键打开设置菜单，可切换开机自启、界面语言与关闭行为。
+- **托盘常驻**：左键单击直接打开主窗口；右键打开设置菜单，可切换开机自启、界面语言与关闭行为。托盘使用 Windows 通知图标 v4 回调并兼容旧事件，减少点击响应等待。
 - **关闭策略**：每次询问、最小化到托盘、直接关闭三种选择；直接关闭与托盘退出都会先安全卸载本实例挂载。
 - **开机自启**：只在用户明确勾选时写入当前用户 <code>HKCU\...\Run</code>，不安装服务、不改系统级设置。
-- **自动重挂**：仅对满足条件的已保存配置生效（例如已用 DPAPI 保存密码、HTTPS 地址），默认不自动挂载；规则见下文。
+- **启动后自动连接**：设置页提供独立开关，默认关闭；开启后，开机自启或手动打开软件都会在后台重连上次成功且已保存密码的配置（可同时重连多个盘），不改变记录的实际挂载模式；规则见下文。
+- **软件数据目录**：设置页可查看当前目录、更改目录或恢复默认。新安装默认使用软件安装目录下的 <code>data</code>；首次启动会把旧版 <code>%APPDATA%\WinWebDAV</code> 中的配置、凭据密文、映射记录与界面设置复制迁移，旧文件保留。默认目录不可写时自动回退旧目录并提示。
+- **多盘并存**：首页可继续连接其他配置；每个盘独立显示在挂载页，可分别断开，退出时统一安全卸载。
 - **安全默认**：HTTPS 校验证书与主机名；明文 HTTP 必须显式确认并给出警告；外部映射与本地卷只读展示，不会被卸载。
 - **配套 CLI**：<code>winwebdav-cli</code> 支持脚本化 <code>status</code>、<code>list</code>、<code>mount</code>、<code>unmount</code>。
 
@@ -63,7 +65,7 @@ Start-Process -FilePath .\dist\WinWebDAV-Setup.exe `
 
 - 应用与安装器目前**未做 Authenticode 签名**，UAC 可能提示“未知发布者”；官方 WinFsp MSI 保留原始签名。请从可信来源获取并核对哈希，不要绕过系统安全提示。
 - 交互安装的“选择附加任务”页会询问是否创建桌面快捷方式，默认**不勾选**；勾选后创建以正常主窗口启动的快捷方式（不带任何参数），不勾选则不创建。静默安装默认也不创建，需要时显式传入 <code>/TASKS="desktopicon"</code> 或 <code>/MERGETASKS="desktopicon"</code>。
-- 卸载入口为“设置 → 应用”中的 WinWebDAV 或安装目录的 <code>unins000.exe</code>。卸载默认**保留** <code>%APPDATA%\WinWebDAV</code> 用户数据，也**不会卸载共享的 WinFsp**；只有显式传入 <code>/CLEANUSERDATA=1</code> 才会清理白名单内的当前用户数据。
+- 卸载入口为“设置 → 应用”中的 WinWebDAV 或安装目录的 <code>unins000.exe</code>。卸载默认**保留**安装目录 <code>data</code> 与旧版 <code>%APPDATA%\WinWebDAV</code> 用户数据，也**不会卸载共享的 WinFsp**；只有显式传入 <code>/CLEANUSERDATA=1</code> 才会清理这两处白名单内的应用数据（不改动 <code>storage.json</code> 指向的自定义目录）。安装器只为安装目录下的 <code>data</code> 子目录授予当前机器用户修改权限，不改变程序文件权限。
 - 完整的安装、静默参数、升级、卸载与回滚说明见 [安装说明](installer/assets/INSTALL.md) 与 [安装器脚本](installer/WinWebDAV.iss)。
 
 ## 快速上手
@@ -168,10 +170,11 @@ cargo build --workspace --release --locked --offline
 
 | 位置 | 内容与边界 |
 | --- | --- |
-| <code>%APPDATA%\WinWebDAV\config.json</code> | 已保存配置：名称、规范化 URL、盘符偏好、用户名；不含密码或挂载模式。 |
-| <code>%APPDATA%\WinWebDAV\secrets\&lt;profile_id&gt;.dpapi</code> | 仅勾选“记住密码”时保存的当前用户 DPAPI 密文；取消记住、身份变化或删除配置时清除。 |
-| <code>%APPDATA%\WinWebDAV\mounts.json</code> | 仅 WebClient 托管映射记录；WinFsp 模式不写。 |
-| <code>%APPDATA%\WinWebDAV\ui.json</code> | GUI 偏好：关闭行为、默认挂载方式、<code>language</code>、自动重挂标记。不含密码、密文、令牌、用户名或 URL。 |
+| <code>&lt;数据目录&gt;\config.json</code> | 已保存配置：名称、规范化 URL、盘符偏好、用户名；不含密码或挂载模式。 |
+| <code>&lt;数据目录&gt;\secrets\&lt;profile_id&gt;.dpapi</code> | 仅勾选“记住密码”时保存的当前用户 DPAPI 密文；取消记住、身份变化或删除配置时清除。 |
+| <code>&lt;数据目录&gt;\mounts.json</code> | 仅 WebClient 托管映射记录；WinFsp 模式不写。 |
+| <code>&lt;数据目录&gt;\ui.json</code> | GUI 偏好：关闭行为、默认挂载方式、<code>language</code>、<code>auto_connect</code>、自动重挂标记。不含密码、密文、令牌、用户名或 URL。 |
+| <code>%APPDATA%\WinWebDAV\storage.json</code> | 数据目录定位文件，记录当前实际数据目录（绝对路径）。默认数据目录为 <code>&lt;安装目录&gt;\data</code>，可在设置页更改或恢复默认。首次启动自动从旧版 APPDATA 复制迁移，旧文件保留不删除；切换时目标已有应用数据则直接使用，不覆盖目标文件。 |
 | <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinWebDAV</code> | 仅在用户显式启用时存在，指向当前 exe 并带 <code>--minimized-to-tray</code>。 |
 | <code>%APPDATA%\Microsoft\Windows\Network Shortcuts\</code> | 仅 WebClient 模式创建的“网络位置”快捷方式，不含凭据。 |
 
@@ -183,11 +186,13 @@ cargo build --workspace --release --locked --offline
 
 ## 自动重挂与故障排查
 
-**自动重挂**只在以 <code>--minimized-to-tray</code> 启动且 <code>ui.json</code> 中已有记录时于后台尝试。只有成功挂载并确认保存密码的配置才会留下记录；每次记录各自的实际模式，失败不会改用另一种模式重试。缺少保存密码、配置已删除、明文 HTTP 或非 HTTPS 地址不会自动重挂；失效记录会被清理并如实提示。若记录清理无法落盘，状态区与托盘气泡会明确说明。
+**自动连接**由设置页“启动后自动连接上次成功的配置（包括手动打开）”开关控制，默认关闭。开启后，无论通过开机自启（<code>--minimized-to-tray</code>）还是手动打开 GUI，只要 <code>ui.json</code> 中已有记录，都会在后台按记录顺序逐项重连。只有成功挂载并确认保存密码的配置才会留下记录；每次记录各自的实际模式，失败不会改用另一种模式重试，也不会阻挡其他盘的自动连接。缺少保存密码、配置已删除、明文 HTTP 或非 HTTPS 地址不会自动重连；失效记录会被清理并如实提示。若记录清理无法落盘，状态区与托盘气泡会明确说明。
 
 | 现象 | 建议 |
 | --- | --- |
 | 提示 WinFsp 不可用 | 确认已安装官方 WinFsp 2.2；或在“设置 → 默认挂载方式”显式改为 WebClient 兼容模式后重试。应用不会静默回退。 |
+| 默认数据目录不可写 | 例如便携目录或受保护安装目录未授予写权限时，应用会提示并回退旧版 APPDATA；可在“设置 → 软件数据目录”选择当前用户可写的目录，或使用安装器重新安装以创建可写 <code>data</code> 目录。 |
+| 更改数据目录按钮不可用 | 先断开本应用托管的盘符并等待刷新/连接完成；更改目录不会强制卸载正在使用的盘。切换前建议确认没有其他 WinWebDAV 实例正在写入同一数据目录。 |
 | 盘符已被占用 / 没有空闲盘符 | 在首页改选其他 D:–Z: 盘符，或释放被占用的盘符。 |
 | 挂载成功但容量未知 | 服务端未提供完整有效配额。资源管理器可能不显示容量条或显示 0 字节，不代表真实容量。 |
 | 无法卸载或安全退出失败 | 关闭正在占用该盘符的文件或程序后重试；应用会保留窗口、托盘与记录，不会伪装成功。 |

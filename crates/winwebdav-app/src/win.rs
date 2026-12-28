@@ -2,6 +2,8 @@
 //!
 //! 本模块不访问任何 WNet/DPAPI/状态文件；只使用 user32/gdi32/comctl32 的界面 API。
 
+use std::path::PathBuf;
+
 use windows_sys::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush,
@@ -10,6 +12,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
     FF_DONTCARE, FW_NORMAL, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, RDW_ALLCHILDREN,
     RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY,
+};
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT, SS_NOPREFIX, SS_NOTIFY};
@@ -24,17 +29,20 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
 };
+use windows_sys::Win32::UI::Shell::{
+    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, IsWindowVisible, MoveWindow, RegisterWindowMessageW, SendMessageW,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, UpdateLayeredWindow, BM_GETCHECK,
-    BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_OWNERDRAW, BS_PUSHBUTTON,
-    BS_RADIOBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
-    CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD,
-    ES_READONLY, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, IDCANCEL, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, ULW_ALPHA, WM_SETFONT, WNDCLASS_STYLES, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_LEFT, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD, ES_READONLY, GWL_EXSTYLE, HWND_BOTTOM,
+    HWND_TOPMOST, IDCANCEL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOW, ULW_ALPHA, WM_SETFONT, WNDCLASS_STYLES, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use winwebdav_core::SecretString;
 
@@ -44,18 +52,20 @@ use crate::i18n;
 use crate::layout::{Layout, Rect};
 use crate::license::{WINFSP_COPYRIGHT_NOTICE, WINFSP_PROJECT_URL};
 use crate::model::{
-    IDC_ABOUT_AUTHOR_LINK, IDC_ABOUT_DETAIL, IDC_ABOUT_REPO_LINK, IDC_ABOUT_WINFSP_RS_LINK,
-    IDC_AUTOSTART_CHECK, IDC_CAPTION, IDC_CONNECT, IDC_DELETE_PROFILE, IDC_DISCONNECT,
-    IDC_DRIVE_COMBO, IDC_DRIVE_LIST, IDC_GROUP_DRIVES, IDC_GROUP_PREFERENCES, IDC_GROUP_SETTINGS,
-    IDC_HINT_CONNECT, IDC_HINT_DRIVE, IDC_HINT_DRIVE_MODE, IDC_HINT_NAME, IDC_HINT_PREFERENCES,
-    IDC_HINT_URL, IDC_LABEL_CLOSE_SECTION, IDC_LABEL_DRIVE, IDC_LABEL_LANGUAGE, IDC_LABEL_MODE,
-    IDC_LABEL_NAME, IDC_LABEL_PASSWORD, IDC_LABEL_PROFILE, IDC_LABEL_STATUS, IDC_LABEL_URL,
-    IDC_LABEL_USERNAME, IDC_LANGUAGE_COMBO, IDC_LICENSE_COPYRIGHT, IDC_LICENSE_NOTE,
-    IDC_LICENSE_THIRD_PARTY, IDC_LICENSE_URL, IDC_MODE_COMBO, IDC_MOUNT_SUMMARY, IDC_NAME_EDIT,
-    IDC_NAV_ABOUT, IDC_NAV_HOME, IDC_NAV_MOUNT, IDC_NAV_SETTINGS, IDC_NEW_PROFILE,
-    IDC_OPEN_EXPLORER, IDC_PAGE_SUBTITLE, IDC_PAGE_TITLE, IDC_PASSWORD_EDIT, IDC_PROFILE_COMBO,
-    IDC_RADIO_CLOSE_ASK, IDC_RADIO_CLOSE_EXIT, IDC_RADIO_CLOSE_MINIMIZE, IDC_REFRESH,
-    IDC_REMEMBER_CHECK, IDC_SAVE_PROFILE, IDC_STATUS_EDIT, IDC_URL_EDIT, IDC_USERNAME_EDIT,
+    IDC_ABOUT_AUTHOR_LINK, IDC_ABOUT_CARD, IDC_ABOUT_DETAIL, IDC_ABOUT_REPO_LINK,
+    IDC_ABOUT_WINFSP_RS_LINK, IDC_AUTOSTART_CHECK, IDC_AUTO_CONNECT_CHECK, IDC_CACHE_BROWSE,
+    IDC_CACHE_DIR_EDIT, IDC_CACHE_RESET, IDC_CAPTION, IDC_CONNECT, IDC_DELETE_PROFILE,
+    IDC_DISCONNECT, IDC_DRIVE_COMBO, IDC_DRIVE_LIST, IDC_GROUP_DRIVES, IDC_GROUP_PREFERENCES,
+    IDC_GROUP_SETTINGS, IDC_HINT_CACHE, IDC_HINT_CONNECT, IDC_HINT_DRIVE, IDC_HINT_DRIVE_MODE,
+    IDC_HINT_NAME, IDC_HINT_PREFERENCES, IDC_HINT_URL, IDC_LABEL_CACHE_DIR,
+    IDC_LABEL_CLOSE_SECTION, IDC_LABEL_DRIVE, IDC_LABEL_LANGUAGE, IDC_LABEL_MODE, IDC_LABEL_NAME,
+    IDC_LABEL_PASSWORD, IDC_LABEL_PROFILE, IDC_LABEL_STATUS, IDC_LABEL_URL, IDC_LABEL_USERNAME,
+    IDC_LANGUAGE_COMBO, IDC_LICENSE_COPYRIGHT, IDC_LICENSE_NOTE, IDC_LICENSE_THIRD_PARTY,
+    IDC_LICENSE_URL, IDC_MODE_COMBO, IDC_MOUNT_SUMMARY, IDC_NAME_EDIT, IDC_NAV_ABOUT, IDC_NAV_HOME,
+    IDC_NAV_MOUNT, IDC_NAV_SETTINGS, IDC_NEW_PROFILE, IDC_OPEN_EXPLORER, IDC_PAGE_SUBTITLE,
+    IDC_PAGE_TITLE, IDC_PASSWORD_EDIT, IDC_PROFILE_COMBO, IDC_RADIO_CLOSE_ASK,
+    IDC_RADIO_CLOSE_EXIT, IDC_RADIO_CLOSE_MINIMIZE, IDC_REFRESH, IDC_REMEMBER_CHECK,
+    IDC_SAVE_PROFILE, IDC_STATUS_EDIT, IDC_URL_EDIT, IDC_USERNAME_EDIT,
 };
 use crate::util::{to_wide, wipe_u16};
 
@@ -83,6 +93,8 @@ pub struct Controls {
     pub radio_close_minimize: HWND,
     pub radio_close_exit: HWND,
     pub hint_preferences: HWND,
+    /// 关于页霜蓝瓷白圆角卡片（自绘，仅视觉）。
+    pub about_card: HWND,
     /// 关于页固定 HTTPS 链接与只读声明全文。
     pub about_repo_link: HWND,
     pub about_author_link: HWND,
@@ -118,6 +130,14 @@ pub struct Controls {
     pub remember_check: HWND,
     /// “登录 Windows 后自动启动（最小化到托盘）”原生复选框（默认未勾选）。
     pub autostart_check: HWND,
+    /// 启动后自动连接上次成功配置的开关（默认关闭）。
+    pub auto_connect_check: HWND,
+    /// 软件数据目录标签、只读路径、更改/恢复默认按钮与说明。
+    pub label_cache_dir: HWND,
+    pub cache_dir_edit: HWND,
+    pub cache_browse: HWND,
+    pub cache_reset: HWND,
+    pub hint_cache: HWND,
     pub connect: HWND,
     pub save_profile: HWND,
     pub hint_connect: HWND,
@@ -135,7 +155,7 @@ pub struct Controls {
 
 impl Controls {
     /// 全部控件句柄，供统一设置字体等操作使用。
-    pub fn handles(&self) -> [HWND; 57] {
+    pub fn handles(&self) -> [HWND; 64] {
         [
             self.caption,
             self.nav_home,
@@ -153,6 +173,7 @@ impl Controls {
             self.radio_close_minimize,
             self.radio_close_exit,
             self.hint_preferences,
+            self.about_card,
             self.about_repo_link,
             self.about_author_link,
             self.about_rs_link,
@@ -185,6 +206,12 @@ impl Controls {
             self.password_edit,
             self.remember_check,
             self.autostart_check,
+            self.auto_connect_check,
+            self.label_cache_dir,
+            self.cache_dir_edit,
+            self.cache_browse,
+            self.cache_reset,
+            self.hint_cache,
             self.connect,
             self.save_profile,
             self.hint_connect,
@@ -249,18 +276,15 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
     let edit_style = tab | (ES_LEFT as u32) | (ES_AUTOHSCROLL as u32);
     let edit_ex = WS_EX_CLIENTEDGE;
     let text_style = base | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX;
-    let button = |text: &str, id: u16, rect: Rect, default: bool| {
-        let bs = if default {
-            BS_DEFPUSHBUTTON as u32
-        } else {
-            BS_PUSHBUTTON as u32
-        };
+    // 所有普通按钮统一 BS_OWNERDRAW：由 theme 模块按霜蓝线稿风格绘制圆角主/次按钮，
+    // 仍保留原生 BUTTON 的消息、焦点、启用状态与 BN_CLICKED 语义。
+    let button = |text: &str, id: u16, rect: Rect, _default: bool| {
         create_child(
             parent,
             hinstance,
             "BUTTON",
             text,
-            tab | bs,
+            tab | BS_OWNERDRAW as u32,
             0,
             id,
             rect,
@@ -311,7 +335,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         hinstance,
         "BUTTON",
         i18n::t("win.group.drives"),
-        base | BS_GROUPBOX as u32,
+        base | BS_OWNERDRAW as u32,
         0,
         IDC_GROUP_DRIVES,
         layout.group_drives,
@@ -363,7 +387,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         hinstance,
         "BUTTON",
         i18n::t("win.group.settings"),
-        base | BS_GROUPBOX as u32,
+        base | BS_OWNERDRAW as u32,
         0,
         IDC_GROUP_SETTINGS,
         layout.group_settings,
@@ -481,12 +505,23 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         layout.autostart_check,
         None,
     );
+    let auto_connect_check = create_child(
+        parent,
+        hinstance,
+        "BUTTON",
+        i18n::t("win.auto_connect"),
+        tab | (BS_AUTOCHECKBOX as u32),
+        0,
+        IDC_AUTO_CONNECT_CHECK,
+        layout.auto_connect_check,
+        None,
+    );
     let group_preferences = create_child(
         parent,
         hinstance,
         "BUTTON",
         i18n::t("win.group.preferences"),
-        base | BS_GROUPBOX as u32,
+        base | BS_OWNERDRAW as u32,
         0,
         IDC_GROUP_PREFERENCES,
         layout.group_preferences,
@@ -541,6 +576,36 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         IDC_RADIO_CLOSE_EXIT,
         layout.radio_close_exit,
     );
+    let label_cache_dir = label(
+        i18n::t("win.label.cache_dir"),
+        IDC_LABEL_CACHE_DIR,
+        layout.label_cache_dir,
+    );
+    let cache_style = tab | (ES_LEFT as u32) | (ES_AUTOHSCROLL as u32) | (ES_READONLY as u32);
+    let cache_dir_edit = create_child(
+        parent,
+        hinstance,
+        "EDIT",
+        "",
+        cache_style,
+        WS_EX_CLIENTEDGE,
+        IDC_CACHE_DIR_EDIT,
+        layout.cache_dir_edit,
+        None,
+    );
+    let cache_browse = button(
+        i18n::t("win.cache.browse"),
+        IDC_CACHE_BROWSE,
+        layout.cache_browse,
+        false,
+    );
+    let cache_reset = button(
+        i18n::t("win.cache.reset"),
+        IDC_CACHE_RESET,
+        layout.cache_reset,
+        false,
+    );
+    let hint_cache = label(i18n::t("win.hint.cache"), IDC_HINT_CACHE, layout.hint_cache);
     let hint_preferences = label(
         i18n::t("win.hint.preferences"),
         IDC_HINT_PREFERENCES,
@@ -577,7 +642,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         "EDIT",
         "",
         status_style,
-        WS_EX_CLIENTEDGE,
+        0,
         IDC_STATUS_EDIT,
         layout.status_edit,
         None,
@@ -638,6 +703,17 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         layout.about_author_link,
         None,
     );
+    let about_card = create_child(
+        parent,
+        hinstance,
+        "BUTTON",
+        i18n::t("win.group.about"),
+        base | BS_OWNERDRAW as u32,
+        0,
+        IDC_ABOUT_CARD,
+        layout.about_card,
+        None,
+    );
     let about_rs_link = create_child(
         parent,
         hinstance,
@@ -662,7 +738,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         "EDIT",
         "",
         detail_style,
-        WS_EX_CLIENTEDGE,
+        0,
         IDC_ABOUT_DETAIL,
         layout.about_detail,
         None,
@@ -674,6 +750,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
     send_groupbox_to_bottom(group_drives);
     send_groupbox_to_bottom(group_settings);
     send_groupbox_to_bottom(group_preferences);
+    send_groupbox_to_bottom(about_card);
 
     Controls {
         caption,
@@ -692,6 +769,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         radio_close_minimize,
         radio_close_exit,
         hint_preferences,
+        about_card,
         about_repo_link,
         about_author_link,
         about_rs_link,
@@ -724,6 +802,12 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         password_edit,
         remember_check,
         autostart_check,
+        auto_connect_check,
+        label_cache_dir,
+        cache_dir_edit,
+        cache_browse,
+        cache_reset,
+        hint_cache,
         connect,
         save_profile,
         hint_connect,
@@ -1018,9 +1102,17 @@ fn send_groupbox_to_bottom(hwnd: HWND) {
 
 /// 创建界面字体（9pt Microsoft YaHei UI，按 DPI 缩放，ClearType）。失败时返回空指针。
 pub fn create_ui_font(dpi: u32) -> HFONT {
+    create_font(dpi, 9, FW_NORMAL as i32)
+}
+
+/// 创建品牌/页面标题共用的半粗体标题字体（11pt，按 DPI 缩放，ClearType）。
+pub fn create_heading_font(dpi: u32) -> HFONT {
+    create_font(dpi, 11, 600)
+}
+
+fn create_font(dpi: u32, point: i32, weight: i32) -> HFONT {
     let dpi = dpi.clamp(48, 960) as i32;
-    // 9pt 在 96 DPI 下为 12px；四舍五入到最近整数像素。
-    let height = -((9 * dpi + 36) / 72).max(9);
+    let height = -((point * dpi + 36) / 72).max(9);
     let face = to_wide("Microsoft YaHei UI");
     let pitch = (DEFAULT_PITCH | FF_DONTCARE) as u32;
     // SAFETY: face 为 NUL 结尾宽字符串，调用期间存活；其余参数为 GDI 文档允许的常量。
@@ -1030,7 +1122,7 @@ pub fn create_ui_font(dpi: u32) -> HFONT {
             0,
             0,
             0,
-            FW_NORMAL as i32,
+            weight,
             0,
             0,
             0,
@@ -1049,11 +1141,19 @@ pub fn apply_font(controls: &Controls, font: HFONT) {
     if font.is_null() {
         return;
     }
-    for hwnd in controls.handles() {
+    apply_font_to(&controls.handles(), font);
+}
+
+/// 把字体应用到指定控件集合（用于在统一正文字体之上覆盖标题/导航半粗体）。
+pub fn apply_font_to(handles: &[HWND], font: HFONT) {
+    if font.is_null() {
+        return;
+    }
+    for hwnd in handles {
         if !hwnd.is_null() {
             // SAFETY: hwnd 属于当前窗口；WM_SETFONT 不转移字体所有权，字体由 AppState 管理生命周期。
             unsafe {
-                SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+                SendMessageW(*hwnd, WM_SETFONT, font as usize, 1);
             }
         }
     }
@@ -1267,6 +1367,58 @@ pub fn set_cue_banner(hwnd: HWND, text: &str) {
     unsafe {
         SendMessageW(hwnd, EM_SETCUEBANNER, 1, wide.as_ptr() as LPARAM);
     }
+}
+
+/// 原生资源管理器风格文件夹选择器；取消或失败返回 None。仅选择已存在的文件系统路径。
+///
+/// 调用期间有模态消息循环，必须从消息循环泵中在释放 AppState 借用后调用。
+pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
+    let title_w = to_wide(title);
+    // SAFETY: 可选 COM 初始化；已有不同线程模型时忽略错误并仍尝试系统对话框。
+    let com_status = unsafe {
+        CoInitializeEx(
+            std::ptr::null_mut(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let should_uninitialize = com_status >= 0;
+    let mut display_name = [0u16; 260];
+    // SAFETY: BROWSEINFOW 为纯旧式数据；字段均在调用期间指向有效缓冲。
+    let mut info: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    info.hwndOwner = owner;
+    info.pszDisplayName = display_name.as_mut_ptr();
+    info.lpszTitle = title_w.as_ptr();
+    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    // SAFETY: info 在调用期间有效；系统返回需 CoTaskMemFree 释放的 PIDL 或空指针。
+    let pidl = unsafe { SHBrowseForFolderW(&info) };
+    if pidl.is_null() {
+        if should_uninitialize {
+            // SAFETY: 与本函数成功的 CoInitializeEx 配对。
+            unsafe { CoUninitialize() };
+        }
+        return None;
+    }
+    let mut path_buffer = [0u16; 32768];
+    // SAFETY: path_buffer 足够容纳 NT 最大路径；pidl 是系统刚返回的有效 PIDL。
+    let ok = unsafe { SHGetPathFromIDListW(pidl, path_buffer.as_mut_ptr()) };
+    // SAFETY: pidl 由 Shell 分配，必须用 CoTaskMemFree 释放一次。
+    unsafe { CoTaskMemFree(pidl as *const core::ffi::c_void) };
+    if should_uninitialize {
+        // SAFETY: 与本函数成功的 CoInitializeEx 配对。
+        unsafe { CoUninitialize() };
+    }
+    if ok == 0 {
+        return None;
+    }
+    let len = path_buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(path_buffer.len());
+    if len == 0 {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&path_buffer[..len]);
+    Some(PathBuf::from(text))
 }
 
 /// 危险操作确认框：默认按钮为“否”。

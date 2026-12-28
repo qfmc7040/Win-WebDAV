@@ -882,6 +882,7 @@ mod tests {
             close_action: crate::settings::CloseAction::MinimizeToTray,
             default_mount_mode: MountModeSetting::WebClient,
             language: crate::i18n::DEFAULT_LOCALE.to_owned(),
+            auto_connect: false,
             auto_remount: vec![],
         };
         assert!(apply_record_update(

@@ -37,6 +37,9 @@ impl Sandbox {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_winwebdav-cli"));
         command.env("APPDATA", self.appdata());
+        // 新版本默认数据目录为安装目录 data\；测试将同一隔离目录显式指向旧契约使用的
+        // APPDATA\WinWebDAV，避免共享构建目录 target\debug\data 导致用例互相污染。
+        command.env("WINWEBDAV_DATA_DIR", self.appdata().join("WinWebDAV"));
         command
     }
 

@@ -1,6 +1,7 @@
 //! 界面设置 ui.json：精确 schema、严格容错与原子写入（仅 GUI 读写，不含任何凭据）。
 //!
-//! 路径固定为 %APPDATA%\\WinWebDAV\\ui.json。文件缺失时使用全部默认值且不提示；
+//! 路径由核心解析的数据目录决定（默认安装目录 data\\ui.json）；旧版位于 %APPDATA%\\WinWebDAV\\ui.json。
+//! 文件缺失时使用全部默认值且不提示；
 //! 已识别字段只要有一项非法就整份无效并回退全部默认值（尤其不部分读取 auto_remount）；
 //! 在用户显式修改设置前不会重写损坏文件。写入走同目录临时文件 + 刷新 + MoveFileExW 原子替换，
 //! 失败时清理临时文件并保留旧文件。
@@ -110,6 +111,8 @@ pub struct UiSettings {
     pub default_mount_mode: MountModeSetting,
     /// 界面语言标签（BCP 47，例如 zh-CN / en-US）；旧文件缺失时默认简体中文。
     pub language: String,
+    /// 启动（含开机自启与手动打开）后是否自动重连上次成功的配置；默认关闭。
+    pub auto_connect: bool,
     pub auto_remount: Vec<AutoRemountEntry>,
 }
 
@@ -119,6 +122,7 @@ impl Default for UiSettings {
             close_action: CloseAction::Ask,
             default_mount_mode: MountModeSetting::WinFsp,
             language: i18n::DEFAULT_LOCALE.to_owned(),
+            auto_connect: false,
             auto_remount: Vec::new(),
         }
     }
@@ -133,6 +137,7 @@ pub enum SettingsError {
     InvalidCloseAction,
     InvalidMountMode,
     InvalidAutoRemount,
+    InvalidAutoConnect,
     InvalidLanguage,
     ReadFailed,
     NotUtf8,
@@ -147,6 +152,7 @@ impl fmt::Display for SettingsError {
             Self::InvalidCloseAction => "settings.error.invalid_close_action",
             Self::InvalidMountMode => "settings.error.invalid_mount_mode",
             Self::InvalidAutoRemount => "settings.error.invalid_auto_remount",
+            Self::InvalidAutoConnect => "settings.error.invalid_auto_connect",
             Self::InvalidLanguage => "settings.error.invalid_language",
             Self::ReadFailed => "settings.error.read_failed",
             Self::NotUtf8 => "settings.error.not_utf8",
@@ -531,6 +537,12 @@ impl UiSettings {
             Some(_) => return Err(SettingsError::InvalidLanguage),
         };
 
+        let auto_connect = match last_member(&object, "auto_connect") {
+            None => false,
+            Some(JsonValue::Bool(value)) => *value,
+            Some(_) => return Err(SettingsError::InvalidAutoConnect),
+        };
+
         let auto_remount = match last_member(&object, "auto_remount") {
             None => Vec::new(),
             Some(JsonValue::Array(items)) => {
@@ -567,6 +579,7 @@ impl UiSettings {
             close_action,
             default_mount_mode,
             language,
+            auto_connect,
             auto_remount,
         })
     }
@@ -582,6 +595,8 @@ impl UiSettings {
         push_json_string(&mut out, self.default_mount_mode.as_str());
         out.push_str(",\n  \"language\": ");
         push_json_string(&mut out, &self.language);
+        out.push_str(",\n  \"auto_connect\": ");
+        out.push_str(if self.auto_connect { "true" } else { "false" });
         out.push_str(",\n");
         if self.auto_remount.is_empty() {
             out.push_str("  \"auto_remount\": []\n}\n");
@@ -697,6 +712,13 @@ impl UiStore {
     /// 从进程环境读取 APPDATA 并加载；不会创建目录或文件。
     pub fn from_env() -> (Self, LoadedUiSettings) {
         let path = default_ui_path();
+        let loaded = load_ui_settings(path.as_deref());
+        (Self { path }, loaded)
+    }
+
+    /// 从核心解析后的软件数据目录加载 ui.json。
+    pub fn with_data_dir(data_dir: &Path) -> (Self, LoadedUiSettings) {
+        let path = Some(data_dir.join(UI_FILE_NAME));
         let loaded = load_ui_settings(path.as_deref());
         (Self { path }, loaded)
     }
@@ -926,6 +948,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "auto_connect",
                 "auto_remount",
                 "close_action",
                 "default_mount_mode",
@@ -952,6 +975,10 @@ mod tests {
             ),
             "language must roundtrip as the selected BCP 47 tag"
         );
+        assert!(matches!(
+            last_member(&object, "auto_connect"),
+            Some(JsonValue::Bool(false))
+        ));
         let Some(JsonValue::Array(items)) = last_member(&object, "auto_remount") else {
             panic!("auto_remount must be an array");
         };
@@ -982,7 +1009,7 @@ mod tests {
         let empty = UiSettings::default().to_json();
         assert_eq!(
             empty,
-            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"language\": \"zh-CN\",\n  \"auto_remount\": []\n}\n"
+            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"language\": \"zh-CN\",\n  \"auto_connect\": false,\n  \"auto_remount\": []\n}\n"
         );
         let lowered = text.to_lowercase();
         for forbidden in [
@@ -1173,6 +1200,18 @@ mod tests {
             (
                 r#"{"schema_version":1,"default_mount_mode":null}"#,
                 SettingsError::InvalidMountMode,
+            ),
+            (
+                r#"{"schema_version":1,"auto_connect":"true"}"#,
+                SettingsError::InvalidAutoConnect,
+            ),
+            (
+                r#"{"schema_version":1,"auto_connect":1}"#,
+                SettingsError::InvalidAutoConnect,
+            ),
+            (
+                r#"{"schema_version":1,"auto_connect":null}"#,
+                SettingsError::InvalidAutoConnect,
             ),
             (
                 r#"{"schema_version":1,"auto_remount":{}}"#,
@@ -1482,5 +1521,29 @@ mod tests {
             UiSettings::from_json(r#"{"schema_version":1,"language":"en-US","language":"zh-CN"}"#)
                 .expect("last value wins");
         assert_eq!(duplicate.language, "zh-CN");
+    }
+
+    #[test]
+    fn auto_connect_defaults_off_and_roundtrips_true_false() {
+        assert!(!UiSettings::default().auto_connect);
+        assert!(
+            !UiSettings::from_json(r#"{"schema_version":1}"#)
+                .unwrap()
+                .auto_connect
+        );
+        for expected in [true, false] {
+            let settings = UiSettings {
+                auto_connect: expected,
+                ..UiSettings::default()
+            };
+            let restored = UiSettings::from_json(&settings.to_json()).unwrap();
+            assert_eq!(restored.auto_connect, expected);
+        }
+        // 重复键以最后出现的值为准，与其它字段一致。
+        let duplicate = UiSettings::from_json(
+            r#"{"schema_version":1,"auto_connect":true,"auto_connect":false}"#,
+        )
+        .unwrap();
+        assert!(!duplicate.auto_connect);
     }
 }

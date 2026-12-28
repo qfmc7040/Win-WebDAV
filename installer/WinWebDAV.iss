@@ -73,6 +73,11 @@ UsePreviousAppDir=yes
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
+[Dirs]
+; 软件默认数据目录（安装目录下 data）。仅授予该子目录修改权限，不改动程序文件或其他系统目录。
+; 普通用户运行时可直接把配置、DPAPI 密文与界面设置写入默认目录；数据目录非空时卸载默认保留。
+Name: "{app}\data"; Permissions: users-modify
+
 [Files]
 ; The original official WinFsp MSI is embedded twice from the same untouched source: dontcopy for runtime hash verification and installation via msiexec, and a retained original copy in {app}.
 Source: "..\vendor\winfsp\{#WinFspMsiName}"; DestDir: "{tmp}"; DestName: "{#WinFspMsiName}"; Flags: dontcopy
@@ -631,9 +636,9 @@ begin
   end;
 end;
 
-function CleanOwnedUserData: Boolean;
+function CleanDataDir(const Dir: String): Boolean;
 var
-  Dir, Secrets: String;
+  Secrets: String;
   Removed: Integer;
   CleanOK: Boolean;
   FindRec: TFindRec;
@@ -641,11 +646,6 @@ var
 begin
   Removed := 0;
   CleanOK := True;
-#ifdef SANDBOX_TEST
-  Dir := '{#SandboxRoot}\UserProfile\AppData\Roaming\WinWebDAV';
-#else
-  Dir := ExpandConstant('{userappdata}\WinWebDAV');
-#endif
   if not DirExists(Dir) then
   begin
     WriteLog('USERDATA directory absent; nothing to clean: ' + Dir);
@@ -662,9 +662,11 @@ begin
   DeleteOwnedFile(Dir + '\config.json', Removed, CleanOK);
   DeleteOwnedFile(Dir + '\mounts.json', Removed, CleanOK);
   DeleteOwnedFile(Dir + '\ui.json', Removed, CleanOK);
+  DeleteOwnedFile(Dir + '\storage.json', Removed, CleanOK);
   DeleteOwnedPattern(Dir, '.config.json.*.tmp', Removed, CleanOK);
   DeleteOwnedPattern(Dir, '.mounts.json.*.tmp', Removed, CleanOK);
   DeleteOwnedPattern(Dir, '.ui.json.tmp-*', Removed, CleanOK);
+  DeleteOwnedPattern(Dir, '.storage.json.*.tmp', Removed, CleanOK);
   Secrets := Dir + '\secrets';
   if DirExists(Secrets) then
   begin
@@ -704,6 +706,24 @@ begin
   if CleanOK then WriteLog('USERDATA CLEAN OK removed=' + IntToStr(Removed))
   else WriteLog('USERDATA CLEAN INCOMPLETE removed=' + IntToStr(Removed) + ' (see errors above)');
   Result := CleanOK;
+end;
+
+function CleanOwnedUserData: Boolean;
+var
+  LegacyDir, DefaultDir: String;
+  LegacyOK, DefaultOK: Boolean;
+begin
+#ifdef SANDBOX_TEST
+  LegacyDir := '{#SandboxRoot}\UserProfile\AppData\Roaming\WinWebDAV';
+#else
+  LegacyDir := ExpandConstant('{userappdata}\WinWebDAV');
+#endif
+  DefaultDir := ExpandConstant('{app}\data');
+  // 白名单清理仅针对旧版 APPDATA 目录（含定位文件）与安装目录默认 data；
+  // 不解析 storage.json 指向的自定义目录，避免显式清理参数被利用删除任意路径。
+  LegacyOK := CleanDataDir(LegacyDir);
+  DefaultOK := CleanDataDir(DefaultDir);
+  Result := LegacyOK and DefaultOK;
 end;
 
 function InitializeUninstall: Boolean;
