@@ -9,13 +9,11 @@
 #define MyAppId "B7E6B4F2-3C1D-4A5E-9F80-2D6C7A1B9E34"
 #define WinFspMsiName "winfsp-2.2.26323.msi"
 #define WinFspMsiSize 2220032
-#define WinFspMsiSha256 "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19"
-; 默认值是 v0.2.0 冻结产物的哈希；构建脚本会用 --define 传入实际校验或采集到的哈希，CI 预发布即本次构建的 exe。
-#ifndef AppExeSha256
-#define AppExeSha256 "7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758"
-#endif
-#ifndef CliExeSha256
-#define CliExeSha256 "fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3"
+; 所有载荷的预期 SHA-256（GUI/CLI、官方 WinFsp MSI、许可文本、第三方通知与 INSTALL.md）均由
+; scripts\build-installer.ps1 依据 installer\payload-lock.json 与本构建实际校验的产物生成，并通过 --include 注入。
+; 本脚本不保存任何哈希字面量或手写默认值；绕过构建脚本直接用 ISCC 编译会在此处失败。
+#ifndef PAYLOAD_HASHES_INJECTED
+#error Build with scripts\build-installer.ps1: expected payload hashes are generated from installer\payload-lock.json.
 #endif
 
 [Setup]
@@ -475,15 +473,15 @@ begin
   if not ShaMatches(App + '\WinWebDAV.exe', '{#AppExeSha256}') then Result := False;
   if not ShaMatches(App + '\winwebdav-cli.exe', '{#CliExeSha256}') then Result := False;
   if not ShaMatches(App + '\vendor\winfsp\{#WinFspMsiName}', '{#WinFspMsiSha256}') then Result := False;
-  if not ShaMatches(App + '\LICENSE', 'a48be30e353c5f93fb1bd21c0b3f4dc7499e9875b78c61f5d02c011e00781436') then Result := False;
-  if not ShaMatches(App + '\licenses\WinFsp-LICENSE.txt', '68ae2fa9d8e6110ebdc9a236beecf118e279f8a26530daf09c9e682c231f7879') then Result := False;
-  if not ShaMatches(App + '\licenses\LGPL-3.0.txt', '97628afebc60f026f5c2b25d7491c46a5c4ee61f693e7cfa07fbd2c03605979b') then Result := False;
-  if not ShaMatches(App + '\licenses\GPL-3.0.txt', '05315fce6c35f79b8a35454828995fa26336f235895ac64557abc028f4ffcea2') then Result := False;
-  if not ShaMatches(App + '\licenses\MIT.txt', 'b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0') then Result := False;
-  if not ShaMatches(App + '\licenses\Apache-2.0.txt', '074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff') then Result := False;
-  if not ShaMatches(App + '\licenses\Unicode-3.0.txt', 'f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443') then Result := False;
-  if not ShaMatches(App + '\THIRD-PARTY-NOTICES.txt', 'da2273c998635ebed7bd878579e606bfb72424350f70863abfde104304871fa9') then Result := False;
-  if not ShaMatches(App + '\INSTALL.md', '11d8235a6478d806f930ff66f77b65ad84c11a4360a4fc06d3fc76b7756f267c') then Result := False;
+  if not ShaMatches(App + '\LICENSE', '{#ProjectLicenseSha256}') then Result := False;
+  if not ShaMatches(App + '\licenses\WinFsp-LICENSE.txt', '{#WinFspLicenseSha256}') then Result := False;
+  if not ShaMatches(App + '\licenses\LGPL-3.0.txt', '{#Lgpl30LicenseSha256}') then Result := False;
+  if not ShaMatches(App + '\licenses\GPL-3.0.txt', '{#Gpl30LicenseSha256}') then Result := False;
+  if not ShaMatches(App + '\licenses\MIT.txt', '{#MitLicenseSha256}') then Result := False;
+  if not ShaMatches(App + '\licenses\Apache-2.0.txt', '{#Apache20LicenseSha256}') then Result := False;
+  if not ShaMatches(App + '\licenses\Unicode-3.0.txt', '{#Unicode30LicenseSha256}') then Result := False;
+  if not ShaMatches(App + '\THIRD-PARTY-NOTICES.txt', '{#ThirdPartyNoticesSha256}') then Result := False;
+  if not ShaMatches(App + '\INSTALL.md', '{#InstallGuideSha256}') then Result := False;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

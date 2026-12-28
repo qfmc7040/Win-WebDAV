@@ -27,11 +27,15 @@
 | --- | ---: | --- |
 | [dist/WinWebDAV.exe](../dist/WinWebDAV.exe) | 3,283,456 | `7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758` |
 | [dist/winwebdav-cli.exe](../dist/winwebdav-cli.exe) | 2,971,136 | `fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3` |
-| [dist/WinWebDAV-Setup.exe](../dist/WinWebDAV-Setup.exe) | 4,838,079 | `9214f092c807e04a1dd14a735ef3abb1f80379bbd2cae3a2949d5ef1d65a3a71` |
+| [dist/WinWebDAV-Setup.exe](../dist/WinWebDAV-Setup.exe) | 4,838,086 | `9d286cebbcc6584220625d979130f84436841823a29c2f120c29ad05ca307fc9` |
 
-`installer/payload-lock.json`、`installer/WinWebDAV.iss` 与 `scripts/build-installer.ps1` 中应用/CLI 的尺寸与哈希已同步为以上数值；WinFsp MSI 与其他许可文本载荷保持原值。构建入口仍是 `scripts/build.ps1` 与 `scripts/build-installer.ps1`。
+构建时已将 `installer/payload-lock.json` 与 `scripts/build-installer.ps1` 中应用/CLI 的尺寸与哈希同步为以上数值；WinFsp MSI 与其他许可文本载荷保持原值。构建入口仍是 `scripts/build.ps1` 与 `scripts/build-installer.ps1`。（`installer/WinWebDAV.iss` 中历史遗留的哈希字面量已在后续自动化加固中移除，见下。）
 
 后续为安装器增加可选桌面快捷方式时，只重新构建了 `dist/WinWebDAV-Setup.exe`（上表已更新其尺寸与哈希），GUI 与 CLI 未变；`installer/assets/INSTALL.md` 已同步说明，`installer/payload-lock.json` 中 install-guide 载荷的尺寸与哈希同步为 31,135 字节、`63a67d52076e19625d34011497e11dd10eb5aa577469ca4f21e8b8ba8f5fc671`。
+
+随后完成安装器哈希校验的自动化加固，并再次只重建了 `dist/WinWebDAV-Setup.exe`（上表已更新为加固后的产物）；GUI、CLI 与 `installer/payload-lock.json` 均未改变。[installer/WinWebDAV.iss](../installer/WinWebDAV.iss) 的安装后校验不再保存任何 SHA-256 字面量或手写默认值；[scripts/build-installer.ps1](../scripts/build-installer.ps1) 在每次编译前依据锁文件与本构建实际校验的 GUI/CLI 生成 `target/t8-inno-build/payload-hashes.generated.iss` 并通过 `--include` 注入，同时拒绝包含 64 位十六进制哈希字面量的安装器脚本。
+
+本次验证：`scripts/build-installer.ps1 -TestBuild` 编译成功，隔离沙箱静默安装退出码 0，日志含 12 项 `PAYLOAD VERIFIED`、`INSTALL FILES VERIFIED` 与 `RESULT: SUCCESS action=INSTALL code=0`；`-PrereleaseSnapshot` 与正式 `dist` 构建均成功并生成同一哈希。回归测试 `tests/v2/verify_installer_hash_injection.py` 通过。正式安装包尚未在真机上执行安装或覆盖升级。
 
 ## 验证与边界
 
