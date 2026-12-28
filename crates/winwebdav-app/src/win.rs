@@ -2,11 +2,16 @@
 //!
 //! 本模块不访问任何 WNet/DPAPI/状态文件；只使用 user32/gdi32/comctl32 的界面 API。
 
-use windows_sys::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    FF_DONTCARE, FW_NORMAL, HFONT, OUT_DEFAULT_PRECIS,
+    BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush,
+    DeleteDC, DeleteObject, FillRect, GetDC, RedrawWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CAPTUREBLT,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+    FF_DONTCARE, FW_NORMAL, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, RDW_ALLCHILDREN,
+    RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
     TaskDialogIndirect, BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES,
@@ -20,15 +25,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
-    MoveWindow, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
-    BS_GROUPBOX, BS_OWNERDRAW, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-    ES_LEFT, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD, ES_READONLY, GWL_EXSTYLE, HWND_BOTTOM,
-    IDCANCEL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_SETFONT,
-    WNDCLASS_STYLES, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, IsWindowVisible, MoveWindow, RegisterWindowMessageW, SendMessageW,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, UpdateLayeredWindow, BM_GETCHECK,
+    BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_OWNERDRAW, BS_PUSHBUTTON,
+    BS_RADIOBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
+    CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD,
+    ES_READONLY, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, IDCANCEL, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, ULW_ALPHA, WM_SETFONT, WNDCLASS_STYLES, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use winwebdav_core::SecretString;
 
@@ -737,6 +743,252 @@ pub fn show_control(hwnd: HWND, visible: bool) {
         unsafe {
             ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
         }
+    }
+}
+
+/// 切页期间覆盖在主窗口客户区上的旧画面快照（顶层分层弹出窗口，不抢焦点、不接收鼠标）。
+///
+/// 只用于把同步换页过程中间产生的空白/半成品重绘挡在屏幕之外：创建后立即以屏幕当前真实像素
+/// 覆盖客户区，期间真实控件可正常隐藏、换页、重绘；守卫销毁时一次性露出已完整绘好的新页。
+/// 快照获取或分层显示任一环节失败时 `cover` 返回 `None`，调用方降级为普通换页（画面最终仍正确）。
+pub struct ClientSnapshot {
+    window: HWND,
+    mem_dc: HDC,
+    bitmap: HBITMAP,
+    old_bitmap: HGDIOBJ,
+}
+
+impl ClientSnapshot {
+    /// 抓取 `hwnd` 客户区当前屏幕画面并立即用分层窗口盖在原位置；失败返回 `None`。
+    pub fn cover(hwnd: HWND) -> Option<Self> {
+        if hwnd.is_null() {
+            return None;
+        }
+        // SAFETY: 所有 GDI/USER 句柄均在当前 UI 线程创建、使用并在失败分支或 Drop 中释放；
+        // 指针只在对应 API 调用期间有效，位图编辑范围由 GetClientRect 返回的宽高限定。
+        unsafe {
+            let mut client = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetClientRect(hwnd, &mut client) == 0 {
+                return None;
+            }
+            let (w, h) = (client.right - client.left, client.bottom - client.top);
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            let mut origin = POINT { x: 0, y: 0 };
+            if ClientToScreen(hwnd, &mut origin) == 0 {
+                return None;
+            }
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if screen_dc.is_null() {
+                return None;
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return None;
+            }
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w;
+            // 负高度表示自上而下存储，与 UpdateLayeredWindow 要求的 32bpp 预乘 BGRA 布局一致。
+            bmi.bmiHeader.biHeight = -h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                mem_dc,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            if bitmap.is_null() || bits.is_null() {
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return None;
+            }
+            let old_bitmap = SelectObject(mem_dc, bitmap as HGDIOBJ);
+            let copied = BitBlt(
+                mem_dc,
+                0,
+                0,
+                w,
+                h,
+                screen_dc,
+                origin.x,
+                origin.y,
+                SRCCOPY | CAPTUREBLT,
+            );
+            if copied == 0 {
+                SelectObject(mem_dc, old_bitmap);
+                DeleteObject(bitmap as HGDIOBJ);
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return None;
+            }
+            // 屏幕 BitBlt 不保证写入 alpha 字节；逐像素置为不透明（alpha=255 时预乘颜色值不变）。
+            let pixels =
+                std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w as usize) * (h as usize));
+            for pixel in pixels.iter_mut() {
+                *pixel |= 0xFF00_0000;
+            }
+            let class = to_wide("STATIC");
+            let title = to_wide("");
+            let overlay = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                origin.x,
+                origin.y,
+                w,
+                h,
+                hwnd,
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            );
+            if overlay.is_null() {
+                SelectObject(mem_dc, old_bitmap);
+                DeleteObject(bitmap as HGDIOBJ);
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return None;
+            }
+            let destination = POINT {
+                x: origin.x,
+                y: origin.y,
+            };
+            let size = SIZE { cx: w, cy: h };
+            let source = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let updated = UpdateLayeredWindow(
+                overlay,
+                screen_dc,
+                &destination,
+                &size,
+                mem_dc,
+                &source,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            let shown = updated != 0
+                && SetWindowPos(
+                    overlay,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ) != 0;
+            if !shown {
+                DestroyWindow(overlay);
+                SelectObject(mem_dc, old_bitmap);
+                DeleteObject(bitmap as HGDIOBJ);
+                DeleteDC(mem_dc);
+                return None;
+            }
+            Some(Self {
+                window: overlay,
+                mem_dc,
+                bitmap,
+                old_bitmap,
+            })
+        }
+    }
+}
+
+impl Drop for ClientSnapshot {
+    fn drop(&mut self) {
+        // SAFETY: 先销毁分层窗口让它不再引用位图，再恢复 DC 原对象并释放位图/DC；均为本结构创建的句柄。
+        unsafe {
+            let _ = DestroyWindow(self.window);
+            SelectObject(self.mem_dc, self.old_bitmap);
+            DeleteObject(self.bitmap as HGDIOBJ);
+            DeleteDC(self.mem_dc);
+        }
+    }
+}
+
+/// 同步擦除并重绘主窗口客户区背景，不隐藏顶层窗口、不移动或销毁任何控件。
+///
+/// 切页时先隐藏全部页内控件再调用：旧页文字/边框所在区域此时不再被 `WS_CLIPCHILDREN` 排除，
+/// 会被父窗口背景完整覆盖；随后显示新页控件，分组框只画边框也不会留下旧页残影。
+pub fn erase_client_background_now(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: hwnd 为当前 UI 线程的有效主窗口；空矩形/空区域表示整个客户区，
+    // RDW_INVALIDATE|RDW_ERASE 请求擦除背景，RDW_UPDATENOW 同步完成绘制后才返回。
+    unsafe {
+        let _ = RedrawWindow(
+            hwnd,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW,
+        );
+    }
+}
+
+/// 在主窗口客户区坐标 `card` 内直接涂白，恢复带分组框页面的白色卡片底。
+///
+/// 仅供切页时在隐藏全部页内控件、擦除父窗口背景之后、显示新页控件之前调用；随后分组框只画边框，
+/// 透明子控件使用白底，与冷启动首帧的原始观感一致。`card` 为已按当前 DPI 缩放的客户区矩形。
+pub fn paint_white_card(hwnd: HWND, card: Rect) {
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: hwnd 为当前 UI 线程的有效主窗口；card 为按 DPI 缩放的客户区矩形，
+    // 纯白画刷仅在本次调用期间使用并在结束后释放。
+    unsafe {
+        let brush = CreateSolidBrush(0x00FF_FFFF);
+        if brush.is_null() {
+            return;
+        }
+        let area = RECT {
+            left: card.x,
+            top: card.y,
+            right: card.x + card.w,
+            bottom: card.y + card.h,
+        };
+        let dc = GetDC(hwnd);
+        if !dc.is_null() {
+            FillRect(dc, &area, brush);
+            ReleaseDC(hwnd, dc);
+        }
+        DeleteObject(brush as HGDIOBJ);
+    }
+}
+
+/// 立即使整个窗口及所有可见子控件同步重绘（含背景擦除）。
+pub fn redraw_all_now(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: hwnd 为当前 UI 线程的有效窗口；全部参数均为只读/RDW 标志。
+    unsafe {
+        let _ = RedrawWindow(
+            hwnd,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
     }
 }
 

@@ -18,13 +18,13 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow, IsZoomed,
+    DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow,
     PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, BN_CLICKED, CBN_SELCHANGE, GWLP_USERDATA, IDCANCEL, IDOK,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
+    WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
+    WM_QUERYENDSESSION, WM_RBUTTONUP,
 };
 use winwebdav_core::{
     winfsp_availability, ConnectionProfile, CoreResult, DriveInfo, DrivePreference, MountMode,
@@ -227,7 +227,7 @@ impl AppState {
         win::set_text(c.about_detail, &to_edit_text(&about::about_detail_text()));
         self.sync_close_action_controls();
         self.active_page = Page::Home;
-        self.apply_page_visibility();
+        self.apply_page_visibility(Some(Page::Home));
         self.update_page_chrome();
         self.update_password_cue();
         self.update_control_states();
@@ -485,12 +485,14 @@ impl AppState {
     }
 
     /// 按当前页切换子控件可见性：隐藏页不参与命中、Tab 遍历与键盘默认动作；全局状态条与导航始终可见。
-    fn apply_page_visibility(&self) {
+    /// 显示 `page` 指定页的全部控件并隐藏其余页内控件；`page` 为 `None` 时只隐藏全部页内控件，
+    /// 始终可见的品牌、导航、页标题与状态区保持显示。
+    fn apply_page_visibility(&self, page: Option<Page>) {
         let c = self.controls;
-        let home = self.active_page == Page::Home;
-        let mount = self.active_page == Page::Mount;
-        let settings = self.active_page == Page::Settings;
-        let about = self.active_page == Page::About;
+        let home = page == Some(Page::Home);
+        let mount = page == Some(Page::Mount);
+        let settings = page == Some(Page::Settings);
+        let about = page == Some(Page::About);
         for h in [
             c.group_settings,
             c.label_profile,
@@ -662,42 +664,49 @@ impl AppState {
     }
 
     /// 导航切页：只改可见性与焦点；状态区消息/级别原样保留，业务任务不中断。
+    ///
+    /// 主窗口全程保持可见：不再隐藏/重新显示顶层窗口（那会让 DWM 移除并重建窗口表面，整窗闪动）。
+    /// 换页时先用不透明的旧画面快照 `ClientSnapshot` 盖住客户区，再在快照下方同步完成：
+    /// 1. 隐藏全部页内控件并擦除父窗口背景——此时旧页像素区域不再被 `WS_CLIPCHILDREN` 排除；
+    /// 2. 为带分组框的页面重铺原版白色卡片底，再显示并更新新页控件、文字、状态与焦点；
+    /// 3. 强制整窗重绘完成后销毁快照，一次性露出完整新页，避免“旧页→空白→逐控件出现”的中间帧。
     fn switch_page(&mut self, page: Page) {
         if self.exit.is_exiting() {
             return;
         }
         let changed = self.active_page != page;
-        // SAFETY: IsZoomed 只读当前主窗口状态；必须在隐藏前读取，隐藏后系统不再保留最大化显示状态。
-        let was_maximized = changed && unsafe { IsZoomed(self.hwnd) != 0 };
+        // 先用当前界面像素盖住客户区，再在快照下方完成“隐藏旧页控件→擦除背景→显示并绘制新页”。
+        // 快照不透明且位于最上层，换页期间的空白/半成品重绘不会呈现给用户；新页整窗重绘完成后才揭示。
+        let snapshot = if changed {
+            win::ClientSnapshot::cover(self.hwnd)
+        } else {
+            None
+        };
         if changed {
-            // 先在顶层窗口不可见时完成整页换装：DWM 会为新显示的窗口重新合成完整表面。
-            // 若在主窗口保持可见时仅 ShowWindow 子控件，隐藏页的像素会残留在新页分组框内
-            // （分组框只画边框/标题，且 WS_CLIPCHILDREN 阻挡父窗口擦除其矩形），表现为多页重叠。
-            // SAFETY: hwnd 为当前 UI 线程的有效主窗口；仅暂时隐藏，不销毁窗口或改变状态。
-            unsafe {
-                ShowWindow(self.hwnd, SW_HIDE);
+            self.apply_page_visibility(None);
+            win::erase_client_background_now(self.hwnd);
+            // 原版在顶层重新显示时，透明分组框内部露出的是新表面白色；这里显式保留同样的白色卡片底，
+            // 否则 Home/Mount/Settings 的分组框内部会变成父窗口灰色，与冷启动及原版观感不一致。
+            let card = match page {
+                Page::Home => Some(self.layout.group_settings),
+                Page::Mount => Some(self.layout.group_drives),
+                Page::Settings => Some(self.layout.group_preferences),
+                Page::About => None,
+            };
+            if let Some(card) = card {
+                win::paint_white_card(self.hwnd, card);
             }
         }
         self.active_page = page;
-        self.apply_page_visibility();
+        self.apply_page_visibility(Some(page));
         self.update_page_chrome();
         self.update_control_states();
-        if changed {
-            // SAFETY: 同一 UI 线程内立即恢复显示，不激活、不改变 Z 序；随后恢复页内焦点并请求重绘。
-            unsafe {
-                // SW_SHOWNOACTIVATE 只恢复最近一次普通尺寸位置；原为最大化时显式按最大化恢复。
-                ShowWindow(
-                    self.hwnd,
-                    if was_maximized {
-                        SW_SHOWMAXIMIZED
-                    } else {
-                        SW_SHOWNOACTIVATE
-                    },
-                );
-                InvalidateRect(self.hwnd, std::ptr::null(), 1);
-            }
-        }
         self.focus_active_page();
+        if changed {
+            // 快照覆盖期间强制把新页（含焦点外观）完整画好，随后销毁快照一次性露出最终画面。
+            win::redraw_all_now(self.hwnd);
+            drop(snapshot);
+        }
     }
 
     /// 设置页关闭行为单选（即时保存；失败回滚内存与控件并提示，不改变关闭弹窗/托盘/退出逻辑）。
