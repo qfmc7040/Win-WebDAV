@@ -2,8 +2,12 @@
 //! 原型写策略：未修改的只读句柄按 Range 访问远端；首次写入/截断时把整个文件加载到句柄私有内存镜像，
 //! 每次 write/overwrite/truncate 同步整文件 PUT，仅成功后提交内存状态。单文件镜像上限见 MAX_BUFFER_BYTES。
 //! 容量仅来自同一成功 PROPFIND 的真实配额。
+//! 目录元数据在进程内短期缓存：一次成功的 Depth:1 PROPFIND 同时服务 open/stat/read_directory/get_volume_info，
+//! 避免资源管理器打开盘符或读取子项属性时对同一目录反复发起网络请求；本地写入/删除/重命名后立即失效相关缓存。
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use url::Url;
 use winfsp::filesystem::{
@@ -241,6 +245,11 @@ const FSP_CLEANUP_DELETE: u32 = 0x1;
 pub const MAX_BUFFER_BYTES: u64 = 32 * 1024 * 1024;
 const FILETIME_UNIX_EPOCH: i128 = 116_444_736_000_000_000;
 const TICKS_PER_SECOND: i128 = 10_000_000;
+/// 目录元数据缓存的有效期。新打开的目录句柄在首次枚举时仍会按句柄打开时间重新校验，
+/// 因此资源管理器刷新目录不依赖这段有效期；它只用于合并短时间内的属性/卷信息查询。
+const METADATA_CACHE_TTL: Duration = Duration::from_secs(30);
+/// 目录句柄首次枚举时接受“同一轮打开流程刚刷新过”的缓存宽限，避免卷信息与目录枚举之间重复请求。
+const DIRECTORY_REVALIDATE_GRACE: Duration = Duration::from_millis(1_000);
 
 fn is_leap_year(year: i64) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
@@ -492,6 +501,8 @@ pub struct HandleState {
     pub data: Option<Vec<u8>>,
     pub delete_pending: bool,
     pub deleted: bool,
+    /// 句柄打开（或新建）开始时刻；目录首次枚举据此判断缓存是否早于本次打开、需要重新校验。
+    pub opened_at: Instant,
 }
 
 /// 每个打开句柄独立持有缓冲与删除标记；close 消费并释放全部内存，不写全局共享文件缓存。
@@ -506,23 +517,179 @@ impl VdiskHandle {
     }
 }
 
+/// 某个虚拟目录一次成功 Depth:1 PROPFIND 解析后的快照（自身 + 直接子项 + 根配额）。
+struct CachedDirectory {
+    tree: DavTree,
+    capacity: CapacityReport,
+    fetched_at: Instant,
+}
+
+/// 目录元数据缓存状态。generation 在每次本地变更/失效时递增，用于丢弃跨越变更的在途响应。
+struct MetadataCache {
+    dirs: HashMap<String, Arc<CachedDirectory>>,
+    loading: HashSet<String>,
+    generation: u64,
+    ttl: Duration,
+}
+
+/// 在途探测的清理守卫：即使等待网络的线程 panic，也要移除 loading 标记并唤醒同目录等待者，
+/// 不能让该目录永久停在“加载中”。
+struct LoadingGuard<'a> {
+    fs: &'a WebDavFs,
+    dir: &'a str,
+}
+
+impl Drop for LoadingGuard<'_> {
+    fn drop(&mut self) {
+        let mut cache = self
+            .fs
+            .metadata
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.loading.remove(self.dir);
+        self.fs.metadata_changed.notify_all();
+    }
+}
+
 /// WebDAV -> WinFsp 文件系统上下文。DavClient 线程安全；各句柄用独立互斥锁串行化自身写操作。
+/// 目录元数据由 metadata 缓存合并同一目录的并发查询（同目录 single-flight，不同目录可并行）。
 pub struct WebDavFs {
     client: Arc<DavClient>,
     last_cleanup_error: Mutex<Option<i32>>,
+    metadata: Mutex<MetadataCache>,
+    metadata_changed: Condvar,
 }
 
 impl WebDavFs {
     pub fn new(client: Arc<DavClient>) -> Self {
+        Self::with_metadata_ttl(client, METADATA_CACHE_TTL)
+    }
+
+    fn with_metadata_ttl(client: Arc<DavClient>, ttl: Duration) -> Self {
         Self {
             client,
             last_cleanup_error: Mutex::new(None),
+            metadata: Mutex::new(MetadataCache {
+                dirs: HashMap::new(),
+                loading: HashSet::new(),
+                generation: 0,
+                ttl,
+            }),
+            metadata_changed: Condvar::new(),
         }
     }
 
+    /// 对指定虚拟目录返回缓存快照：未过期且满足 revalidate_before（若给出）直接复用；
+    /// 否则请求远端，同目录并发调用等待首个请求完成，不重复发 PROPFIND。
+    fn directory_snapshot(
+        &self,
+        dir: &str,
+        revalidate_before: Option<Instant>,
+    ) -> Result<Arc<CachedDirectory>, VfsError> {
+        if !valid_virtual_path(dir) {
+            return Err(VfsError::InvalidPath);
+        }
+        loop {
+            let mut cache = self
+                .metadata
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = cache.dirs.get(dir) {
+                let fresh = Instant::now().saturating_duration_since(entry.fetched_at) < cache.ttl;
+                let recent_enough =
+                    revalidate_before.is_none_or(|threshold| entry.fetched_at >= threshold);
+                if fresh && recent_enough {
+                    return Ok(Arc::clone(entry));
+                }
+            }
+            if cache.loading.contains(dir) {
+                // 同目录已有在途请求：等待其完成（成功或失败）后重新检查缓存/接手请求。
+                let _unused = self
+                    .metadata_changed
+                    .wait(cache)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            let generation = cache.generation;
+            cache.loading.insert(dir.to_owned());
+            drop(cache);
+
+            // 守卫最后释放（在下方 cache 之后）：正常路径重复移除/通知是无害的，panic 路径负责解锁等待者。
+            let _loading = LoadingGuard { fs: self, dir };
+            let result = self.fetch_directory(dir);
+
+            let mut cache = self
+                .metadata
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.loading.remove(dir);
+            let outcome = match result {
+                Ok(entry) => {
+                    let entry = Arc::new(entry);
+                    // 仅当请求期间没有本地变更使缓存失效时才写入，避免把变更前的旧响应重新缓存。
+                    if cache.generation == generation {
+                        cache.dirs.insert(dir.to_owned(), Arc::clone(&entry));
+                    }
+                    Ok(entry)
+                }
+                Err(error) => Err(error),
+            };
+            self.metadata_changed.notify_all();
+            return outcome;
+        }
+    }
+
+    /// 真正发起一次 Depth:1 PROPFIND 并解析为目录快照；不触碰缓存锁，失败不写入缓存。
+    fn fetch_directory(&self, dir: &str) -> Result<CachedDirectory, VfsError> {
+        let base = self.client.base_url();
+        let url = remote_url(base, dir, true).map_err(|_| VfsError::InvalidPath)?;
+        let listing = self.client.propfind(&url, 1).map_err(VfsError::Dav)?;
+        let mut tree = DavTree::new(base);
+        tree.load(&listing).map_err(|_| VfsError::InvalidResponse)?;
+        let capacity = CapacityReport::from_listing(&listing);
+        Ok(CachedDirectory {
+            tree,
+            capacity,
+            fetched_at: Instant::now(),
+        })
+    }
+
+    /// 本地变更成功后使相关目录失效并递增 generation；remove_subtree 同时清掉被删除/重建路径下的缓存。
+    fn invalidate_after_change(&self, changed_path: &str, remove_subtree: bool) {
+        let mut roots: Vec<String> = vec!["/".to_owned()];
+        if let Some((parent, _)) = parent_and_name(changed_path) {
+            roots.push(parent.to_owned());
+        }
+        if remove_subtree && changed_path != "/" {
+            roots.push(changed_path.to_owned());
+        }
+        let mut cache = self
+            .metadata
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.generation = cache.generation.wrapping_add(1);
+        for root in &roots {
+            cache.dirs.remove(root);
+            if remove_subtree && root != "/" {
+                let prefix = format!("{root}/");
+                cache.dirs.retain(|key, _| !key.starts_with(&prefix));
+            }
+        }
+    }
+
+    /// 重命名可能移动整棵子树，直接清空全部目录元数据缓存。
+    fn invalidate_all_metadata(&self) {
+        let mut cache = self
+            .metadata
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.dirs.clear();
+    }
+
     pub fn capacity_report(&self) -> Result<CapacityReport, VfsError> {
-        let listing = self.client.list_root()?;
-        Ok(CapacityReport::from_listing(&listing))
+        let snapshot = self.directory_snapshot("/", None)?;
+        Ok(snapshot.capacity)
     }
 
     /// 最近一次 Cleanup 删除失败的 NTSTATUS（Windows Cleanup 无法返回错误，保留供诊断/测试读取）。
@@ -550,16 +717,13 @@ impl WebDavFs {
         } else {
             parent_and_name(path).ok_or(VfsError::InvalidPath)?.0
         };
-        let parent_url = remote_url(base, parent, true).map_err(|_| VfsError::InvalidPath)?;
-        let listing = self.client.propfind(&parent_url, 1)?;
-        let mut tree = DavTree::new(base);
-        tree.load(&listing).map_err(|_| VfsError::InvalidResponse)?;
-        let node = tree.get(path).cloned().ok_or(VfsError::NotFound)?;
+        let snapshot = self.directory_snapshot(parent, None)?;
+        let node = snapshot.tree.get(path).cloned().ok_or(VfsError::NotFound)?;
         let url = remote_url(base, path, node.is_dir).map_err(|_| VfsError::InvalidPath)?;
         Ok((node, url))
     }
 
-    fn new_handle(path: String, node: VirtualNode, url: Url) -> VdiskHandle {
+    fn new_handle(path: String, node: VirtualNode, url: Url, opened_at: Instant) -> VdiskHandle {
         let file_info = meta_to_file_info(&node, &path);
         VdiskHandle {
             state: Mutex::new(HandleState {
@@ -570,6 +734,7 @@ impl WebDavFs {
                 data: None,
                 delete_pending: false,
                 deleted: false,
+                opened_at,
             }),
         }
     }
@@ -604,6 +769,8 @@ impl WebDavFs {
         self.client
             .put(&state.url, &candidate)
             .map_err(VfsError::Dav)?;
+        // 远端内容/大小/修改时间已变化：父目录条目与根配额快照立即失效。
+        self.invalidate_after_change(&state.path, false);
         let len = candidate.len() as u64;
         let now = now_filetime();
         state.node.len = len;
@@ -617,6 +784,95 @@ impl WebDavFs {
         state.file_info.last_write_time = now;
         state.file_info.change_time = now;
         Ok(())
+    }
+
+    /// open 的纯路径入口（供 trait 回调与回归测试共用）；路径须已由 virtual_path_from_wide 归一。
+    fn open_handle(&self, path: &str, create_options: u32) -> winfsp::Result<VdiskHandle> {
+        // 在解析路径前记录打开时刻：本次 stat 刷新的目录快照 fetched_at 不早于它，首次枚举可直接复用。
+        let opened_at = Instant::now();
+        let (node, url) = self.stat(path)?;
+        if create_options & FILE_DIRECTORY_FILE != 0 && !node.is_dir {
+            return Err(FspError::NTSTATUS(ntstatus::STATUS_NOT_A_DIRECTORY));
+        }
+        if create_options & FILE_NON_DIRECTORY_FILE != 0 && node.is_dir {
+            return Err(FspError::NTSTATUS(ntstatus::STATUS_FILE_IS_A_DIRECTORY));
+        }
+        Ok(Self::new_handle(path.to_owned(), node, url, opened_at))
+    }
+
+    /// 取得目录枚举所需的元数据行（不触碰 WinFsp 序列化 API）：必要时刷新该目录快照，
+    /// 列出 "."/".." 与直接子项。所有条目来自同一快照，不再为每个子项单独发网络请求。
+    fn directory_rows(&self, context: &VdiskHandle) -> winfsp::Result<Vec<(String, FileInfo)>> {
+        let (path, is_dir, handle_info, opened_at) = {
+            let state = context.lock()?;
+            (
+                state.path.clone(),
+                state.node.is_dir,
+                state.file_info.clone(),
+                state.opened_at,
+            )
+        };
+        if !is_dir {
+            return Err(FspError::NTSTATUS(ntstatus::STATUS_NOT_A_DIRECTORY));
+        }
+        // 首次枚举新打开的目录句柄时，若缓存早于本次打开（例如上次枚举留下的旧快照）则重新拉取；
+        // 同一句柄的分页读取以及打开流程刚完成的 stat 直接复用同一快照。
+        let revalidate_before = opened_at
+            .checked_sub(DIRECTORY_REVALIDATE_GRACE)
+            .unwrap_or(opened_at);
+        let snapshot = self.directory_snapshot(&path, Some(revalidate_before))?;
+
+        let mut rows: Vec<(String, FileInfo)> = Vec::new();
+        if path != "/" {
+            let mut parent_info = directory_stub_info();
+            if let Some((parent, _)) = parent_and_name(&path) {
+                if let Ok((parent_node, _)) = self.stat(parent) {
+                    parent_info = meta_to_file_info(&parent_node, parent);
+                }
+            }
+            rows.push((".".to_owned(), handle_info));
+            rows.push(("..".to_owned(), parent_info));
+        }
+        for (child_path, node) in snapshot.tree.children(&path) {
+            let Some((_, name)) = parent_and_name(child_path) else {
+                continue;
+            };
+            rows.push((name.to_owned(), meta_to_file_info(node, child_path)));
+        }
+        Ok(rows)
+    }
+
+    /// read_directory 的实现主体；marker 为上一次枚举缓冲区最后一项的 UTF-16 名称（首页为 None）。
+    fn read_directory_impl(
+        &self,
+        context: &VdiskHandle,
+        marker: Option<&[u16]>,
+        buffer: &mut [u8],
+    ) -> winfsp::Result<u32> {
+        let rows = self.directory_rows(context)?;
+
+        let start = match marker {
+            None => 0,
+            Some(mark) => match rows
+                .iter()
+                .position(|(name, _)| name.encode_utf16().eq(mark.iter().copied()))
+            {
+                Some(index) => index + 1,
+                None => return Ok(0),
+            },
+        };
+        let mut cursor = 0u32;
+        let mut entry = DirInfo::<255>::new();
+        for (name, info) in rows.iter().skip(start) {
+            entry.reset();
+            *entry.file_info_mut() = info.clone();
+            entry.set_name(name.as_str())?;
+            if !entry.append_to_buffer(buffer, &mut cursor) {
+                return Ok(cursor);
+            }
+        }
+        DirInfo::<255>::finalize_buffer(buffer, &mut cursor);
+        Ok(cursor)
     }
 }
 
@@ -656,14 +912,7 @@ impl FileSystemContext for WebDavFs {
         file_info: &mut OpenFileInfo,
     ) -> winfsp::Result<Self::FileContext> {
         let path = virtual_path_from_wide(file_name.as_slice())?;
-        let (node, url) = self.stat(&path)?;
-        if create_options & FILE_DIRECTORY_FILE != 0 && !node.is_dir {
-            return Err(FspError::NTSTATUS(ntstatus::STATUS_NOT_A_DIRECTORY));
-        }
-        if create_options & FILE_NON_DIRECTORY_FILE != 0 && node.is_dir {
-            return Err(FspError::NTSTATUS(ntstatus::STATUS_FILE_IS_A_DIRECTORY));
-        }
-        let handle = Self::new_handle(path, node, url);
+        let handle = self.open_handle(&path, create_options)?;
         {
             let state = handle.lock()?;
             *file_info.as_mut() = state.file_info.clone();
@@ -687,6 +936,7 @@ impl FileSystemContext for WebDavFs {
         extra_buffer_is_reparse_point: bool,
         file_info: &mut OpenFileInfo,
     ) -> winfsp::Result<Self::FileContext> {
+        let opened_at = Instant::now();
         let path = virtual_path_from_wide(file_name.as_slice())?;
         if path == "/" {
             return Err(FspError::NTSTATUS(ntstatus::STATUS_OBJECT_NAME_COLLISION));
@@ -708,6 +958,7 @@ impl FileSystemContext for WebDavFs {
         let now = now_filetime();
         if is_dir {
             self.client.mkcol(&url).map_err(VfsError::Dav)?;
+            self.invalidate_after_change(&path, true);
             let attrs = normalize_file_attributes(file_attributes, true);
             let node = VirtualNode {
                 name,
@@ -727,6 +978,7 @@ impl FileSystemContext for WebDavFs {
                     data: None,
                     delete_pending: false,
                     deleted: false,
+                    opened_at,
                 }),
             });
         }
@@ -736,6 +988,7 @@ impl FileSystemContext for WebDavFs {
         }
         // 立即 PUT 空资源，让“新建空文件”在清理阶段无需网络亦已持久化，并让创建失败在此返回。
         self.client.put(&url, &[]).map_err(VfsError::Dav)?;
+        self.invalidate_after_change(&path, true);
         let attrs = normalize_file_attributes(file_attributes, false);
         let node = VirtualNode {
             name,
@@ -755,6 +1008,7 @@ impl FileSystemContext for WebDavFs {
                 data: Some(Vec::new()),
                 delete_pending: false,
                 deleted: false,
+                opened_at,
             }),
         })
     }
@@ -766,14 +1020,15 @@ impl FileSystemContext for WebDavFs {
         let target = match context.lock() {
             Ok(mut state) if state.delete_pending && !state.deleted => {
                 state.delete_pending = false;
-                Some(state.url.clone())
+                Some((state.url.clone(), state.path.clone()))
             }
             _ => None,
         };
         // WinFsp/Windows 的 Cleanup 不返回 NTSTATUS；失败记入 last_cleanup_error 供诊断，绝不伪报成功到别处。
-        if let Some(url) = target {
+        if let Some((url, path)) = target {
             match self.client.delete(&url) {
                 Ok(()) => {
+                    self.invalidate_after_change(&path, true);
                     if let Ok(mut state) = context.lock() {
                         state.deleted = true;
                     }
@@ -815,63 +1070,7 @@ impl FileSystemContext for WebDavFs {
         marker: DirMarker,
         buffer: &mut [u8],
     ) -> winfsp::Result<u32> {
-        let (path, dir_url, is_dir, handle_info) = {
-            let state = context.lock()?;
-            (
-                state.path.clone(),
-                state.url.clone(),
-                state.node.is_dir,
-                state.file_info.clone(),
-            )
-        };
-        if !is_dir {
-            return Err(FspError::NTSTATUS(ntstatus::STATUS_NOT_A_DIRECTORY));
-        }
-        let listing = self.client.propfind(&dir_url, 1).map_err(VfsError::Dav)?;
-        let mut tree = DavTree::new(self.client.base_url());
-        tree.load(&listing)
-            .map_err(|_| FspError::NTSTATUS(ntstatus::STATUS_DATA_ERROR))?;
-
-        let mut rows: Vec<(String, FileInfo)> = Vec::new();
-        if path != "/" {
-            let mut parent_info = directory_stub_info();
-            if let Some((parent, _)) = parent_and_name(&path) {
-                if let Ok((parent_node, _)) = self.stat(parent) {
-                    parent_info = meta_to_file_info(&parent_node, parent);
-                }
-            }
-            rows.push((".".to_owned(), handle_info));
-            rows.push(("..".to_owned(), parent_info));
-        }
-        for (child_path, node) in tree.children(&path) {
-            let Some((_, name)) = parent_and_name(child_path) else {
-                continue;
-            };
-            rows.push((name.to_owned(), meta_to_file_info(node, child_path)));
-        }
-
-        let start = match marker.inner() {
-            None => 0,
-            Some(mark) => match rows
-                .iter()
-                .position(|(name, _)| name.encode_utf16().eq(mark.iter().copied()))
-            {
-                Some(index) => index + 1,
-                None => return Ok(0),
-            },
-        };
-        let mut cursor = 0u32;
-        let mut entry = DirInfo::<255>::new();
-        for (name, info) in rows.iter().skip(start) {
-            entry.reset();
-            *entry.file_info_mut() = info.clone();
-            entry.set_name(name.as_str())?;
-            if !entry.append_to_buffer(buffer, &mut cursor) {
-                return Ok(cursor);
-            }
-        }
-        DirInfo::<255>::finalize_buffer(buffer, &mut cursor);
-        Ok(cursor)
+        self.read_directory_impl(context, marker.inner(), buffer)
     }
 
     fn read(
@@ -1090,6 +1289,7 @@ impl FileSystemContext for WebDavFs {
         self.client
             .move_to_ex(&state.url, &new_url, replace_if_exists)
             .map_err(VfsError::Dav)?;
+        self.invalidate_all_metadata();
         state.path = new_path.clone();
         state.url = new_url;
         state.node.name = new_path.rsplit('/').next().unwrap_or("").to_owned();
@@ -1554,6 +1754,7 @@ mod tests {
                 data: Some(original.clone()),
                 delete_pending: false,
                 deleted: false,
+                opened_at: Instant::now(),
             }),
         };
 
@@ -1622,6 +1823,7 @@ mod tests {
                 data: None,
                 delete_pending: false,
                 deleted: false,
+                opened_at: Instant::now(),
             }),
         };
         fs.set_file_size(&lazy, 65536, true, &mut out).unwrap();
@@ -1642,5 +1844,515 @@ mod tests {
             "低于 EOF 的分配请求钳制到对齐后的 EOF"
         );
         assert!(lazy.state.lock().unwrap().data.is_none());
+    }
+
+    // ---------------------------------------------------------------------
+    // 资源管理器打开挂载盘回归：目录元数据缓存、single-flight、失效与重新校验。
+    // ---------------------------------------------------------------------
+
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::Barrier;
+    use winfsp::U16CString;
+
+    fn wide_cstr(s: &str) -> U16CString {
+        U16CString::from_str(s).unwrap()
+    }
+
+    /// 最小回环 WebDAV 夹具：记录每个请求的方法与路径；PROPFIND 返回固定的根/子目录列表。
+    struct MockDav {
+        base: Url,
+        requests: Arc<Mutex<Vec<(String, String)>>>,
+        stop: Arc<AtomicBool>,
+        delay_ms: Arc<AtomicU64>,
+        accept_thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockDav {
+        fn start() -> Self {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let delay_ms = Arc::new(AtomicU64::new(0));
+            let worker_requests = Arc::clone(&requests);
+            let worker_stop = Arc::clone(&stop);
+            let worker_delay = Arc::clone(&delay_ms);
+            let accept_thread = std::thread::spawn(move || {
+                while !worker_stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let requests = Arc::clone(&worker_requests);
+                            let stop = Arc::clone(&worker_stop);
+                            let delay = Arc::clone(&worker_delay);
+                            std::thread::spawn(move || {
+                                serve_mock_dav(stream, requests, stop, delay)
+                            });
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base: Url::parse(&format!("http://{address}/dav/")).unwrap(),
+                requests,
+                stop,
+                delay_ms,
+                accept_thread: Some(accept_thread),
+            }
+        }
+
+        fn set_delay_ms(&self, ms: u64) {
+            self.delay_ms.store(ms, Ordering::SeqCst);
+        }
+
+        fn count(&self, method: &str, target: &str) -> usize {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, t)| m == method && t == target)
+                .count()
+        }
+
+        fn propfinds(&self, target: &str) -> usize {
+            self.count("PROPFIND", target)
+        }
+
+        fn total_propfind(&self) -> usize {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, _)| m == "PROPFIND")
+                .count()
+        }
+    }
+
+    impl Drop for MockDav {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.accept_thread.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn mock_dav_response(href: &str, name: &str, is_dir: bool, len: u64, quota: bool) -> String {
+        let resource = if is_dir {
+            "<d:resourcetype><d:collection/></d:resourcetype>"
+        } else {
+            "<d:resourcetype/>"
+        };
+        let length = if is_dir {
+            String::new()
+        } else {
+            format!("<d:getcontentlength>{len}</d:getcontentlength>")
+        };
+        let quota_xml = if quota {
+            "<d:quota-used-bytes>400</d:quota-used-bytes><d:quota-available-bytes>600</d:quota-available-bytes>"
+        } else {
+            ""
+        };
+        format!(
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:displayname>{name}</d:displayname>{resource}{length}<d:getlastmodified>Sun, 06 Nov 1994 08:49:37 GMT</d:getlastmodified>{quota_xml}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        )
+    }
+
+    fn mock_listing(target: &str) -> Option<String> {
+        let entries: Vec<String> = match target {
+            "/dav/" => vec![
+                mock_dav_response("/dav/", "dav", true, 0, true),
+                mock_dav_response("/dav/a.txt", "a.txt", false, 5, false),
+                mock_dav_response("/dav/b.txt", "b.txt", false, 7, false),
+                mock_dav_response("/dav/sub/", "sub", true, 0, false),
+            ],
+            "/dav/sub/" => vec![
+                mock_dav_response("/dav/sub/", "sub", true, 0, true),
+                mock_dav_response("/dav/sub/nested.txt", "nested.txt", false, 11, false),
+            ],
+            _ => return None,
+        };
+        Some(format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:multistatus xmlns:d=\"DAV:\">{}</d:multistatus>",
+            entries.concat()
+        ))
+    }
+
+    fn serve_mock_dav(
+        mut stream: TcpStream,
+        requests: Arc<Mutex<Vec<(String, String)>>>,
+        stop: Arc<AtomicBool>,
+        delay_ms: Arc<AtomicU64>,
+    ) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut buffer = Vec::new();
+            let header_end = loop {
+                if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+                let mut chunk = [0u8; 4096];
+                match stream.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            };
+            let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+            let mut lines = head.split("\r\n");
+            let Some(request_line) = lines.next() else {
+                return;
+            };
+            let mut parts = request_line.split_whitespace();
+            let Some(method) = parts.next() else {
+                return;
+            };
+            let Some(target) = parts.next() else {
+                return;
+            };
+            let method = method.to_owned();
+            let target = target.to_owned();
+            let mut content_length = 0usize;
+            for line in lines {
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.trim().eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body = buffer[header_end + 4..].to_vec();
+            while body.len() < content_length {
+                let mut chunk = [0u8; 4096];
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        body.extend_from_slice(&chunk[..n]);
+                        if body.len() > content_length {
+                            body.truncate(content_length);
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            }
+            let _ = &body;
+            requests
+                .lock()
+                .unwrap()
+                .push((method.clone(), target.clone()));
+            if method == "PROPFIND" {
+                let delay = delay_ms.load(Ordering::SeqCst);
+                if delay > 0 {
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+            }
+            let (status, content_type, response_body): (&str, &str, Vec<u8>) = match method.as_str()
+            {
+                "PROPFIND" => match mock_listing(&target) {
+                    Some(xml) => (
+                        "207 Multi-Status",
+                        "application/xml; charset=utf-8",
+                        xml.into_bytes(),
+                    ),
+                    None => ("404 Not Found", "text/plain", Vec::new()),
+                },
+                "PUT" | "MKCOL" | "MOVE" | "DELETE" => ("201 Created", "text/plain", Vec::new()),
+                _ => ("405 Method Not Allowed", "text/plain", Vec::new()),
+            };
+            let response_head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                response_body.len()
+            );
+            if stream.write_all(response_head.as_bytes()).is_err() {
+                return;
+            }
+            if !response_body.is_empty() && stream.write_all(&response_body).is_err() {
+                return;
+            }
+            let _ = stream.flush();
+        }
+    }
+
+    fn mock_fs(server: &MockDav, ttl: Duration) -> WebDavFs {
+        let client = Arc::new(
+            DavClient::new(server.base.as_str(), "synthetic-user", "synthetic-pw").unwrap(),
+        );
+        WebDavFs::with_metadata_ttl(client, ttl)
+    }
+
+    fn row_names(rows: &[(String, FileInfo)]) -> Vec<&str> {
+        rows.iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    #[test]
+    fn explorer_open_burst_reuses_cached_root_listing_and_child_metadata() {
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::from_secs(60));
+
+        // 1) 资源管理器先询问卷信息（get_volume_info 读取同一 capacity_report）：一次根 PROPFIND 同时填充条目与容量缓存。
+        let expected_capacity = CapacityReport::Known {
+            total_bytes: 1000,
+            free_bytes: 600,
+            used_bytes: 400,
+        };
+        assert_eq!(fs.capacity_report().unwrap(), expected_capacity);
+        assert_eq!(server.propfinds("/dav/"), 1);
+        assert_eq!(fs.capacity_report().unwrap(), expected_capacity);
+        assert_eq!(server.propfinds("/dav/"), 1, "重复查询卷信息不得再次请求");
+
+        // 2) Shell 为根、各子项以及探测用的 desktop.ini 查询属性：全部命中同一根目录快照。
+        for name in ["\\", "\\a.txt", "\\b.txt", "\\sub"] {
+            let wide = wide_cstr(name);
+            let security = fs
+                .get_security_by_name(wide.as_ucstr(), None, |_| None)
+                .unwrap_or_else(|_| panic!("{name} 应命中已缓存的根列表"));
+            assert_ne!(security.attributes, 0);
+        }
+        let probe = wide_cstr("\\desktop.ini");
+        assert!(fs
+            .get_security_by_name(probe.as_ucstr(), None, |_| None)
+            .is_err());
+        assert_eq!(
+            server.propfinds("/dav/"),
+            1,
+            "子项属性与不存在项探测都应复用根快照"
+        );
+
+        // 3) 打开根并枚举，随后打开子项：仍只有最初那一次网络请求。
+        let root = fs.open_handle("/", FILE_DIRECTORY_FILE).unwrap();
+        let root_rows = fs.directory_rows(&root).unwrap();
+        let root_names = row_names(&root_rows);
+        assert_eq!(root_names.len(), 3, "根目录行应仅含三个直接子项");
+        for expected in ["a.txt", "b.txt", "sub"] {
+            assert!(
+                root_names.contains(&expected),
+                "缺少 {expected}: {root_names:?}"
+            );
+        }
+        let file = fs.open_handle("/a.txt", FILE_NON_DIRECTORY_FILE).unwrap();
+        assert_eq!(file.state.lock().unwrap().file_info.file_size, 5);
+        assert_eq!(
+            server.propfinds("/dav/"),
+            1,
+            "资源管理器打开盘符的连续查询只应发一次根目录 PROPFIND"
+        );
+
+        // 4) 进入子目录：只新增一次子目录 PROPFIND；子目录内条目属性与 "."/".." 行复用各自快照。
+        let sub = fs.open_handle("/sub", FILE_DIRECTORY_FILE).unwrap();
+        assert_eq!(server.propfinds("/dav/sub/"), 0);
+        let sub_rows = fs.directory_rows(&sub).unwrap();
+        let sub_names = row_names(&sub_rows);
+        assert_eq!(sub_names, vec![".", "..", "nested.txt"]);
+        assert_eq!(server.propfinds("/dav/sub/"), 1);
+        for name in ["\\sub\\nested.txt", "\\sub\\desktop.ini"] {
+            let wide = wide_cstr(name);
+            let _ = fs.get_security_by_name(wide.as_ucstr(), None, |_| None);
+        }
+        let nested = fs
+            .open_handle("/sub/nested.txt", FILE_NON_DIRECTORY_FILE)
+            .unwrap();
+        assert_eq!(nested.state.lock().unwrap().file_info.file_size, 11);
+        assert_eq!(server.propfinds("/dav/"), 1);
+        assert_eq!(server.propfinds("/dav/sub/"), 1);
+        assert_eq!(server.total_propfind(), 2);
+    }
+
+    #[test]
+    fn new_directory_handle_revalidates_old_snapshot_but_reuses_recent_one() {
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::from_secs(60));
+
+        let root = fs.open_handle("/", FILE_DIRECTORY_FILE).unwrap();
+        let _ = fs.directory_rows(&root).unwrap();
+        assert_eq!(
+            server.propfinds("/dav/"),
+            1,
+            "冷启动打开并枚举根目录只请求一次"
+        );
+        // 同一句柄重复枚举首页（例如不同查找模式）以及宽限期内紧邻的新句柄，都复用刚刷新的快照。
+        let _ = fs.directory_rows(&root).unwrap();
+        let again = fs.open_handle("/", FILE_DIRECTORY_FILE).unwrap();
+        let _ = fs.directory_rows(&again).unwrap();
+        assert_eq!(server.propfinds("/dav/"), 1);
+
+        // 超过宽限期后新开句柄（资源管理器重新进入/刷新目录）首次枚举必须拿到新列表。
+        std::thread::sleep(DIRECTORY_REVALIDATE_GRACE + Duration::from_millis(150));
+        let refreshed = fs.open_handle("/", FILE_DIRECTORY_FILE).unwrap();
+        assert_eq!(server.propfinds("/dav/"), 1, "open 本身仍可先复用属性缓存");
+        let _ = fs.directory_rows(&refreshed).unwrap();
+        assert_eq!(
+            server.propfinds("/dav/"),
+            2,
+            "新目录句柄首次枚举应重新校验目录内容"
+        );
+    }
+
+    #[test]
+    fn expired_metadata_ttl_refetches_directory_snapshot() {
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::ZERO);
+        assert!(fs.capacity_report().is_ok());
+        assert_eq!(server.propfinds("/dav/"), 1);
+        assert!(fs.capacity_report().is_ok());
+        assert_eq!(
+            server.propfinds("/dav/"),
+            2,
+            "缓存超过有效期后应重新请求，而不是永久返回旧快照"
+        );
+    }
+
+    #[test]
+    fn concurrent_metadata_queries_for_same_directory_issue_one_propfind() {
+        let server = MockDav::start();
+        server.set_delay_ms(150);
+        let fs = Arc::new(mock_fs(&server, Duration::from_secs(60)));
+        let barrier = Arc::new(Barrier::new(6));
+        let mut workers = Vec::new();
+        for _ in 0..6 {
+            let fs = Arc::clone(&fs);
+            let barrier = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                barrier.wait();
+                let (node, _) = fs.stat("/a.txt").unwrap();
+                assert_eq!(node.len, 5);
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(
+            server.propfinds("/dav/"),
+            1,
+            "同目录并发查询应合并为一次在途 PROPFIND"
+        );
+    }
+
+    #[test]
+    fn successful_write_rename_and_delete_invalidate_cached_directories() {
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::from_secs(60));
+
+        // 预热根目录与子目录缓存。
+        let root = fs.open_handle("/", FILE_DIRECTORY_FILE).unwrap();
+        let _ = fs.directory_rows(&root).unwrap();
+        let sub = fs.open_handle("/sub", FILE_DIRECTORY_FILE).unwrap();
+        let _ = fs.directory_rows(&sub).unwrap();
+        assert_eq!(
+            (server.propfinds("/dav/"), server.propfinds("/dav/sub/")),
+            (1, 1)
+        );
+
+        // 写入已加载镜像的文件：PUT 成功后父目录条目与根配额失效，其他目录缓存保留。
+        let node = VirtualNode {
+            name: "a.txt".into(),
+            is_dir: false,
+            len: 5,
+            modified: "Sun, 06 Nov 1994 08:49:37 GMT".into(),
+            href: "/dav/a.txt".into(),
+        };
+        let file_info = meta_to_file_info(&node, "/a.txt");
+        let handle = VdiskHandle {
+            state: Mutex::new(HandleState {
+                path: "/a.txt".into(),
+                node,
+                url: remote_url(fs.client.base_url(), "/a.txt", false).unwrap(),
+                file_info,
+                data: Some(b"hello".to_vec()),
+                delete_pending: false,
+                deleted: false,
+                opened_at: Instant::now(),
+            }),
+        };
+        let mut after = FileInfo::default();
+        let written = fs
+            .write(&handle, b"hi", 0, false, false, &mut after)
+            .unwrap();
+        assert_eq!(written, 2);
+        // 原地覆盖前两个字节不改变文件长度：仍为 5 字节。
+        assert_eq!(after.file_size, 5);
+        assert_eq!(server.count("PUT", "/dav/a.txt"), 1);
+        assert_eq!(server.propfinds("/dav/"), 1, "失效前根目录仍为旧计数");
+        let _ = fs.stat("/b.txt").unwrap();
+        assert_eq!(
+            server.propfinds("/dav/"),
+            2,
+            "成功写入后父目录与根配额快照必须失效并重新请求"
+        );
+        assert_eq!(
+            server.propfinds("/dav/sub/"),
+            1,
+            "写入文件不应清空无关子目录缓存"
+        );
+
+        // 重命名：MOVE 成功后全部目录缓存失效（可能移动整棵子树）。
+        let old_name = wide_cstr("\\a.txt");
+        let new_name = wide_cstr("\\renamed.txt");
+        fs.rename(&handle, old_name.as_ucstr(), new_name.as_ucstr(), false)
+            .unwrap();
+        assert_eq!(server.count("MOVE", "/dav/a.txt"), 1);
+        assert_eq!(server.propfinds("/dav/"), 2);
+        let _ = fs.stat("/b.txt").unwrap();
+        assert_eq!(
+            server.propfinds("/dav/"),
+            3,
+            "rename 后根目录缓存失效并重新请求"
+        );
+        let sub_again = fs.open_handle("/sub", FILE_DIRECTORY_FILE).unwrap();
+        let _ = fs.directory_rows(&sub_again).unwrap();
+        assert_eq!(
+            server.propfinds("/dav/sub/"),
+            2,
+            "rename 后子目录缓存也失效并重新枚举"
+        );
+
+        // 删除：DELETE 成功后父目录与根配额快照失效。
+        let victim = fs.open_handle("/b.txt", FILE_NON_DIRECTORY_FILE).unwrap();
+        let victim_name = wide_cstr("\\b.txt");
+        fs.set_delete(&victim, victim_name.as_ucstr(), true)
+            .unwrap();
+        fs.cleanup(&victim, None, FSP_CLEANUP_DELETE);
+        assert_eq!(server.count("DELETE", "/dav/b.txt"), 1);
+        assert_eq!(fs.take_last_cleanup_error(), None);
+        assert_eq!(server.propfinds("/dav/"), 3);
+        let _ = fs.stat("/a.txt").unwrap();
+        assert_eq!(
+            server.propfinds("/dav/"),
+            4,
+            "成功删除后根目录与父目录缓存必须失效"
+        );
+        assert_eq!(
+            server.propfinds("/dav/sub/"),
+            2,
+            "删除文件不应清空无关子目录缓存"
+        );
     }
 }
