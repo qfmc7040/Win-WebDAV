@@ -3,11 +3,14 @@
 #   2. 用固定版本与校验和的官方 Inno Setup 编译预发布安装器（打包本次构建的 GUI/CLI）；
 #   3. 打包便携 ZIP、单独 exe、WinWebDAV-Setup.exe 与 SHA256SUMS.txt，并上传为 Actions artifact；
 #   4. 从 Git 提交历史生成中文更新日志；
-#   5. 创建（或刷新同一提交的）预发布 GitHub Release 并上传资产。
+#   5. 清空仓库内所有旧 GitHub Release，再创建本次预发布 GitHub Release 并上传资产。
 #
 # 仅修改 Markdown 文档、docs/、design/ 或 LICENSE 的提交不会触发。
 # 版本号来自 Cargo.toml 的 workspace.package.version（当前 0.2.0），不自动改源码版本；
-# 每次构建使用唯一预发布标签 v<version>-build.<7位提交SHA>，不覆盖人工维护的稳定 Release。
+# 每次发布使用递增的预发布标签 v<version>-beta<N>（如 v0.2.0-beta1、v0.2.0-beta2）。
+# N 为仓库现有 Release 与 Git tag 中同版本 v<version>-betaM 的最大 M 加 1；升级 workspace
+# 版本后从 beta1 重新开始。发布前会删除所有旧 Release（包括人工发布），仅保留 Git tag 供
+# 更新日志定位上一次构建；因此每次成功发布的 Releases 页面只保留本次构建。
 # 正式冻结安装器仍由 scripts/build-installer.ps1 在本地按 payload-lock 构建；CI 使用其
 # -PrereleaseSnapshot 模式打包本次提交的未签名预发布安装器，不覆盖 dist 冻结发行物。
 name: Auto Release on Commit
@@ -27,8 +30,10 @@ on:
 permissions:
   contents: write
 
+# 整个发布流程必须串行：beta 序号取自远端现有 Release/tag，并发发布会算出相同序号。
+# cancel-in-progress: false 让运行中的发布完成；排队期间只保留最新一次触发的运行。
 concurrency:
-  group: auto-release-${{ github.sha }}
+  group: auto-release
   cancel-in-progress: false
 
 env:
@@ -39,7 +44,7 @@ env:
 
 jobs:
   build-and-release:
-    name: Build Windows x64 and publish commit snapshot
+    name: Build Windows x64 and publish beta release
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -83,6 +88,8 @@ jobs:
       - name: Resolve version and release tag from commit
         id: meta
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $match = Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"$' | Select-Object -First 1
@@ -92,12 +99,32 @@ jobs:
           $sha = $env:GITHUB_SHA.ToLowerInvariant()
           if ($sha -notmatch '^[0-9a-f]{40}$') { throw "unexpected GITHUB_SHA: $sha" }
           $short = $sha.Substring(0, 7)
-          $tag = "v$version-build.$short"
-          $title = "WinWebDAV v$version (build $short)"
+
+          # 以远端 Release 与 tag 为唯一事实来源，取同版本最大 beta 序号加 1；
+          # 固定 concurrency 组保证同一时刻只有一次发布在计算或改写这些状态。
+          $repo = $env:GITHUB_REPOSITORY
+          if (-not $repo) { throw 'GITHUB_REPOSITORY is not set' }
+          # 用 --jq 逐行输出标签名，避免不同 PowerShell 版本对 JSON 数组展开不一致。
+          $releaseTags = @(& gh release list --repo $repo --limit 1000 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0) { throw "gh release list failed ($LASTEXITCODE)" }
+          $tagNames = @(& gh api --paginate "repos/$repo/tags?per_page=100" --jq '.[].name')
+          if ($LASTEXITCODE -ne 0) { throw "gh api tags failed ($LASTEXITCODE)" }
+          $existing = @($releaseTags | Where-Object { $_ }) + @($tagNames | Where-Object { $_ })
+          $pattern = '^v' + [regex]::Escape($version) + '-beta([0-9]+)$'
+          $lastBeta = 0L
+          foreach ($existingTag in $existing) {
+            if ($existingTag -cmatch $pattern) {
+              $number = 0L
+              if ([long]::TryParse($Matches[1], [ref]$number) -and $number -gt $lastBeta) { $lastBeta = $number }
+            }
+          }
+          $nextBeta = $lastBeta + 1
+          $tag = "v$version-beta$nextBeta"
+          $title = "WinWebDAV $tag"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version" -Encoding utf8
           Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding utf8
           Add-Content -Path $env:GITHUB_OUTPUT -Value "title=$title" -Encoding utf8
-          Write-Host "version=$version tag=$tag title=$title sha=$sha"
+          Write-Host "version=$version tag=$tag title=$title sha=$sha previousMaxBeta=$lastBeta"
 
       - name: Run workspace tests
         shell: pwsh
@@ -266,7 +293,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish prerelease with commit changelog and assets
+      - name: Clear old releases and publish new prerelease
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -282,24 +309,19 @@ jobs:
           if ($assets.Count -eq 0) { throw 'no release assets to publish' }
           Write-Host "Publishing $env:RELEASE_TAG with $($assets.Count) assets to $env:GITHUB_REPOSITORY"
 
-          # 同一提交被重跑时刷新既有预发布，而不是因标签已存在而失败。
-          # 首次发布时 view 返回非零属于预期；用 try/catch 兼容把原生非零退出视为终止错误的 pwsh 配置。
-          $exists = $false
-          try {
-            & gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
-            $exists = ($LASTEXITCODE -eq 0)
-          } catch {
-            $exists = $false
+          # 新标签序号已由 meta 步骤基于现有 Release 与 tag 计算完成。推送前清空所有旧 Release，
+          # 只保留本次构建；不删除 Git tag，更新日志仍可定位上一次构建并生成有效对比链接。
+          $oldTags = @(& gh release list --repo $env:GITHUB_REPOSITORY --limit 1000 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0) { throw "gh release list failed ($LASTEXITCODE)" }
+          foreach ($oldTag in $oldTags) {
+            if (-not $oldTag) { continue }
+            Write-Host "Deleting old release: $oldTag"
+            & gh release delete $oldTag --repo $env:GITHUB_REPOSITORY --yes
+            if ($LASTEXITCODE -ne 0) { throw "gh release delete failed for ${oldTag} ($LASTEXITCODE)" }
           }
-          if ($exists) {
-            Write-Host 'Release already exists for this commit; refreshing metadata and assets.'
-            & gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --title $env:RELEASE_TITLE --notes-file $notesPath --prerelease
-            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed ($LASTEXITCODE)" }
-            & gh release upload $env:RELEASE_TAG $assets --repo $env:GITHUB_REPOSITORY --clobber
-            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
-          } else {
-            & gh release create $env:RELEASE_TAG $assets --repo $env:GITHUB_REPOSITORY --target $env:RELEASE_TARGET --title $env:RELEASE_TITLE --notes-file $notesPath --prerelease
-            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
-          }
+
+          # 旧 Release 已清空，再创建唯一的新预发布并上传本次资产。
+          & gh release create $env:RELEASE_TAG $assets --repo $env:GITHUB_REPOSITORY --target $env:RELEASE_TARGET --title $env:RELEASE_TITLE --notes-file $notesPath --prerelease
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
           & gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName,url,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw "gh release verification failed ($LASTEXITCODE)" }
