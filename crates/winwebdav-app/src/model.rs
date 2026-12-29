@@ -8,6 +8,11 @@ use crate::util::trim_ascii_ws;
 pub const WM_APP_JOB_READY: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 /// Shell_NotifyIconW 回调消息：wParam 为图标 ID，lParam 为鼠标/上下文事件。
 pub const WM_APP_TRAY: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+/// 第二实例投递给主实例的激活请求：显示、恢复并前置已有主窗口，不创建新进程/窗口。
+pub const WM_APP_ACTIVATE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 3;
+
+/// 主窗口注册类名；单实例仲裁按此查找现有进程的顶层窗口。
+pub const MAIN_WINDOW_CLASS: &str = "WinWebDAV.MainWindow";
 
 // 托盘菜单命令 ID（经 TrackPopupMenu(TPM_RETURNCMD) 返回，不走 WM_COMMAND）。
 pub const IDM_TRAY_SHOW: u32 = 2001;

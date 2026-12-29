@@ -20,6 +20,7 @@ mod messages;
 mod model;
 mod remount;
 mod settings;
+mod single_instance;
 mod theme;
 mod tray;
 mod ui;

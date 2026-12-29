@@ -18,7 +18,8 @@
   * 勾选记住 + 直接关闭：ui.json close_action=exit；重启后 WM_CLOSE 不再弹窗直接退出；
   * ui.json 损坏/语义非法：整份回退默认 ask 并给出非阻塞状态提示，不自动改写；显式记住后原子替换为合法文件；
   * APPDATA 缺失 / ui.json 只读：记住保存失败回落 ask，本次动作仍执行，下一次再询问；
-  * TaskbarCreated：探针先外部移除本进程孤立托盘图标，再广播 TaskbarCreated，应用以 NIM_ADD 恢复。
+  * TaskbarCreated：探针先外部移除本进程孤立托盘图标，再广播 TaskbarCreated，应用以 NIM_ADD 恢复；
+  * 同步发送型托盘回调：无其它队列消息唤醒时，NIN_SELECT 恢复主窗口、WM_CONTEXTMENU 弹出菜单也须立即执行。
 
 退出码：0=全部场景通过，1=有场景失败，2=找不到可执行文件/参数错误。输出为 JSON。
 """
@@ -77,6 +78,8 @@ WM_KEYUP = 0x0101
 WM_APP_TRAY = 0x8000 + 2
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
+WM_CONTEXTMENU = 0x007B
+NIN_SELECT = 0x0400
 BM_CLICK = 0x00F5
 TDM_CLICK_VERIFICATION = 1137
 GWL_STYLE = -16
@@ -186,13 +189,13 @@ def stop_process(proc):
                 pass
 
 
-def launch(exe, appdata):
+def launch(exe, appdata, args=()):
     env = dict(os.environ)
     if appdata is None:
         env.pop("APPDATA", None)
     else:
         env["APPDATA"] = str(appdata)
-    return subprocess.Popen([str(exe)], env=env, cwd=str(ROOT))
+    return subprocess.Popen([str(exe), *args], env=env, cwd=str(ROOT))
 
 
 def find_main(proc, timeout=10.0):
@@ -344,11 +347,21 @@ def find_menu_window(pid):
     return None
 
 
+def send_tray_callback(main, event):
+    """同步发送托盘回调，模拟 Shell 以 SendMessage 类型派发回调的实际路径。
+
+    同步发送的消息由 GetMessageW 在等待期间直接派发给窗口过程，GetMessageW 本身不会返回；
+    应用若只在窗口过程记录待办标志而不主动唤醒消息循环，动作就会一直搁置到其它消息偶然到来。
+    """
+    result = ctypes.c_size_t(0)
+    ok = user32.SendMessageTimeoutW(main, WM_APP_TRAY, TRAY_U_ID, event, SMTO_ABORTIFHUNG, 1000, ctypes.byref(result))
+    check(ok != 0, f"SendMessageTimeout tray callback 0x{event:04x} failed")
+
 def open_tray_menu(proc, main):
     check(proc.poll() is None, "process exited while opening tray menu")
     menu = find_menu_window(proc.pid)
     if menu is None:
-        check(user32.PostMessageW(main, WM_APP_TRAY, TRAY_U_ID, WM_RBUTTONUP) != 0, "PostMessage tray right-click failed")
+        send_tray_callback(main, WM_RBUTTONUP)
         menu = wait_until(lambda: find_menu_window(proc.pid), 3.0)
     check(menu is not None, "tray right-click did not open native popup menu (#32768)")
     time.sleep(0.22)
@@ -857,6 +870,56 @@ def scenario_tray_menu_show_from_hidden(exe):
         force_rmtree(appdata)
 
 
+def scenario_sent_tray_callbacks_immediately_pumped(exe):
+    """回归：Shell 同步发送的托盘回调不能等其它消息“顺带”唤醒。
+
+    修复前窗口过程只置 pending 标志；同步发送时 GetMessageW 不返回，左键恢复/右键菜单会一直搁置。
+    这里用 --minimized-to-tray 启动隐藏主实例，等待刷新完成后仅同步发送一个托盘回调，
+    不投递 WM_NULL 等唤醒消息，要求动作在 1 秒内发生。
+    """
+    evidence = {}
+    appdata = fresh_appdata("sent-menu")
+    proc = launch(exe, appdata, ("--minimized-to-tray",))
+    try:
+        main = find_main(proc)
+        settle = wait_refresh_settled(main)
+        check("已刷新" in settle, f"hidden startup refresh not settled: {settle[:160]!r}")
+        check(not visible(main), "minimized-to-tray should start hidden")
+        check(wait_until(lambda: tray_present(main), 2.0), "tray icon missing after hidden start")
+        time.sleep(0.35)
+        started = time.monotonic()
+        send_tray_callback(main, WM_CONTEXTMENU)
+        menu = wait_until(lambda: find_menu_window(proc.pid), 1.0)
+        right_ms = round((time.monotonic() - started) * 1000.0, 2)
+        check(menu is not None, "synchronously sent WM_CONTEXTMENU did not open tray menu within 1s")
+        check(proc.poll() is None and bool(user32.IsWindow(menu)) and visible(menu), "sent-callback tray menu not alive/visible")
+        evidence["sent_context_menu_ms"] = right_ms
+        post_key(menu, VK_ESCAPE)
+        check(wait_until(lambda: find_menu_window(proc.pid) is None, 2.0), "sent-callback tray menu did not close on Esc")
+    finally:
+        stop_process(proc)
+        force_rmtree(appdata)
+    appdata2 = fresh_appdata("sent-select")
+    proc2 = launch(exe, appdata2, ("--minimized-to-tray",))
+    try:
+        main2 = find_main(proc2)
+        settle2 = wait_refresh_settled(main2)
+        check("已刷新" in settle2, f"hidden startup refresh not settled: {settle2[:160]!r}")
+        check(not visible(main2), "minimized-to-tray should start hidden (left select)")
+        check(wait_until(lambda: tray_present(main2), 2.0), "tray icon missing after hidden start (left select)")
+        time.sleep(0.35)
+        started = time.monotonic()
+        send_tray_callback(main2, NIN_SELECT)
+        check(wait_until(lambda: visible(main2) and enabled(main2), 1.0), "synchronously sent NIN_SELECT did not show main window within 1s")
+        left_ms = round((time.monotonic() - started) * 1000.0, 2)
+        check(proc2.poll() is None, "process should stay alive after sent NIN_SELECT")
+        evidence["sent_select_ms"] = left_ms
+        evidence["select_visible"] = True
+        return evidence
+    finally:
+        stop_process(proc2)
+        force_rmtree(appdata2)
+
 def scenario_keyboard_cancel_paths(exe):
     appdata = fresh_appdata("keyboard-cancel")
     proc = launch(exe, appdata)
@@ -927,6 +990,7 @@ SCENARIOS = [
     ("default_ask_cancel_minimize_direct_taskbar_created", scenario_default_ask_cancel_minimize_direct),
     ("keyboard_cancel_paths", scenario_keyboard_cancel_paths),
     ("tray_menu_show_from_hidden", scenario_tray_menu_show_from_hidden),
+    ("sent_tray_callbacks_immediately_pumped", scenario_sent_tray_callbacks_immediately_pumped),
     ("remember_minimize_restore_ask_and_tray_exit", scenario_remember_minimize_restore_ask_and_tray_exit),
     ("remember_exit_across_restart", scenario_remember_exit_across_restart),
     ("corrupt_settings_fallback_and_repair", scenario_corrupt_settings_fallback),

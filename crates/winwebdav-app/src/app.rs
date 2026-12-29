@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, BN_CLICKED, CBN_SELCHANGE, GWLP_USERDATA, IDCANCEL, IDOK,
     SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
     WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
+    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL,
     WM_QUERYENDSESSION, WM_RBUTTONUP,
 };
 use winwebdav_core::{
@@ -2455,7 +2455,7 @@ impl AppState {
     ///
     /// NOTIFYICON_VERSION_4 的 lParam 低 16 位为事件码、高 16 位为图标 ID；旧协议低 16 位同样是事件。
     /// 同时兼容 v4 的 NIN_SELECT / NIN_KEYSELECT 与旧协议的 WM_LBUTTONUP / WM_LBUTTONDBLCLK。
-    fn on_tray_callback(&mut self, lparam: LPARAM) {
+    fn on_tray_callback(&mut self, lparam: LPARAM) -> bool {
         let event = (lparam as usize & 0xFFFF) as u32;
         match event {
             NIN_SELECT | NIN_KEYSELECT_EVENT | WM_LBUTTONUP | WM_LBUTTONDBLCLK
@@ -2463,12 +2463,14 @@ impl AppState {
             {
                 // 若对话框/菜单正在模态，恢复动作由消息循环在借用之外执行。
                 self.pending_show_window = true;
+                true
             }
             // 右键单击只打开上下文菜单；菜单已打开或退出阶段不重复弹出。
             WM_RBUTTONUP | WM_CONTEXTMENU if !self.tray_menu_active && !self.exit.is_exiting() => {
                 self.pending_tray_menu = true;
+                true
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -3024,8 +3026,23 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
     }
     match msg {
         model::WM_APP_TRAY => {
-            state.on_tray_callback(lparam);
+            if state.on_tray_callback(lparam) {
+                // Shell 可能以同步发送（而非投递）送达托盘回调；此时 GetMessageW 不会带着该回调返回，
+                // pump_ui_actions 也就不会被调用。自投递一条空消息唤醒消息循环，
+                // 让显示主窗口/托盘菜单在 AppState 借用之外立即执行。
+                let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+            }
             0
+        }
+        model::WM_APP_ACTIVATE => {
+            // 第二实例（例如再次双击快捷方式）请求显示已有主窗口：只记录意图，
+            // 由消息循环在释放 AppState 借用后复用托盘“显示主窗口”路径显示/恢复并前置。
+            if !state.exit.is_exiting() {
+                state.pending_show_window = true;
+                1
+            } else {
+                0
+            }
         }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as u16;

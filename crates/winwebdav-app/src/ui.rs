@@ -29,6 +29,7 @@ use crate::app::{pump_ui_actions, wnd_proc, AppState};
 use crate::autostart::LaunchMode;
 use crate::layout::Layout;
 use crate::model;
+use crate::single_instance::{self, LaunchOutcome};
 use crate::theme;
 use crate::util::to_wide;
 use crate::win::{self, Controls};
@@ -36,7 +37,7 @@ use crate::win::{self, Controls};
 const WINDOW_STYLE: u32 =
     WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const WINDOW_EX_STYLE: u32 = WS_EX_CONTROLPARENT | WS_EX_APPWINDOW;
-const WINDOW_CLASS: &str = "WinWebDAV.MainWindow";
+const WINDOW_CLASS: &str = model::MAIN_WINDOW_CLASS;
 
 /// 在进程启动早期声明 Per-Monitor V2 DPI 感知；旧系统失败时退回 Per-Monitor。
 fn enable_dpi_awareness() {
@@ -116,6 +117,13 @@ fn work_area() -> RECT {
 pub fn run_gui() -> Result<(), String> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let launch_mode = LaunchMode::from_args(args);
+    // 单实例仲裁先于任何窗口/托盘/服务初始化：普通重复启动只唤醒现有主实例并直接退出；
+    // --minimized-to-tray 的重复调用静默退出。凭证随本函数返回（进程退出）自动释放。
+    let _instance_guard =
+        match single_instance::claim_or_activate(launch_mode == LaunchMode::Normal) {
+            LaunchOutcome::RunPrimary(guard) => guard,
+            LaunchOutcome::HandledByExisting => return Ok(()),
+        };
     // --minimized-to-tray 创建窗口时附带 WS_EX_NOACTIVATE，并在整个隐藏常驻期间保留该样式：
     // 不抢夺前台/不激活、不显示任务栏按钮。只有真正要显示主窗口时（普通启动/托盘失败回退/
     // 托盘双击或菜单显示）才由 win::allow_activation 去掉该位，再 ShowWindow + SetForegroundWindow。
