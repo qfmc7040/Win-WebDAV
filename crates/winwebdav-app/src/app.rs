@@ -1380,6 +1380,14 @@ impl AppState {
         }
         let mut candidate = self.settings.clone();
         candidate.auto_connect = desired;
+        if desired {
+            // 补齐本实例已成功挂载且已保存密码的配置记录，保证开启后下次启动有明确重连目标。
+            remount::seed_auto_remount_for_active_links(
+                &mut candidate,
+                &self.mounted_links,
+                &self.profiles,
+            );
+        }
         match self.store.save(&candidate) {
             Ok(()) => {
                 self.settings = candidate;
@@ -2159,7 +2167,8 @@ impl AppState {
     }
 
     /// 应用后台 shutdown 结果（ADR-0003 §9.4）：
-    /// - clean：先清空全部 auto_remount 并尽力原子保存，再置 pending_finalize_exit；窗口由 pump 在借用外销毁。
+    /// - clean：关闭自动连接时先清空全部 auto_remount 并尽力原子保存；开启时保留重连清单。
+    ///   随后置 pending_finalize_exit，窗口由 pump 在借用外销毁。
     /// - failed 非空或全局错误：exit.abort、保留全部自动重挂记录/窗口/托盘，显示逐项中文错误并恢复主窗口供重试。
     fn apply_shutdown_result(&mut self, outcome: CoreResult<ShutdownOutcome>) {
         match outcome {
@@ -2375,11 +2384,12 @@ impl AppState {
         }
     }
 
-    /// 显式退出 clean 收尾：清空全部 auto_remount 并原子保存；本来就为空不写盘、不改设置。
+    /// 显式退出 clean 收尾：关闭“启动后自动连接”时清空全部 auto_remount 并原子保存；
+    /// 开启时保留记录作为下次启动的重连清单；无需变更时不写盘、不改设置。
     /// t7 接线点：只有 core shutdown 成功（failed 为空）后才可调用；失败必须不清理记录并保留进程。
     fn clear_auto_remount_for_exit(&mut self) {
         let mut candidate = self.settings.clone();
-        if !remount::clear_auto_remount(&mut candidate) {
+        if !remount::clear_auto_remount_on_exit(&mut candidate) {
             return;
         }
         match self.store.save(&candidate) {

@@ -435,6 +435,44 @@ pub fn clear_auto_remount(settings: &mut UiSettings) -> bool {
     }
 }
 
+/// 显式安全退出 clean 成功后应做的记录清理：仅当“启动后自动连接”关闭时清空 auto_remount。
+///
+/// 开启自动连接时，auto_remount 就是“上次成功且已保存密码的配置及实际模式”的持久清单，
+/// 必须跨正常退出/重启保留，下一次开机自启或手动打开才能据此重连；显式断开单个盘、
+/// 取消记住密码或删除配置仍会立即按 profile_id 移除对应记录。
+pub fn clear_auto_remount_on_exit(settings: &mut UiSettings) -> bool {
+    if settings.auto_connect {
+        false
+    } else {
+        clear_auto_remount(settings)
+    }
+}
+
+/// 开启“启动后自动连接”时，用本实例已成功挂载的账本补齐缺失记录。
+///
+/// 只接受当前配置列表中仍存在且 has_saved_password=true 的托管挂载，并沿用其实际模式；
+/// 已有记录及其顺序保持不变。用于切换开关前记录恰好已被清理的场景，避免下次启动无目标可连。
+pub fn seed_auto_remount_for_active_links(
+    settings: &mut UiSettings,
+    links: &[MountLink],
+    profiles: &[ConnectionProfile],
+) -> bool {
+    let mut changed = false;
+    for link in links {
+        let Some(profile_id) = link.profile_id.as_deref() else {
+            continue;
+        };
+        let Some(profile) = profiles.iter().find(|profile| profile.id == profile_id) else {
+            continue;
+        };
+        if !profile.has_saved_password {
+            continue;
+        }
+        changed |= upsert_auto_remount(settings, profile_id, link.mode);
+    }
+    changed
+}
+
 /// GUI 本次实例的挂载关联账本项：用于手动卸载成功时按盘符找到 profile_id。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountLink {
@@ -717,6 +755,104 @@ mod tests {
         assert!(clear_auto_remount(&mut settings));
         assert!(settings.auto_remount.is_empty());
         assert!(!clear_auto_remount(&mut settings));
+    }
+
+    #[test]
+    fn clean_exit_keeps_auto_remount_only_when_auto_connect_is_enabled() {
+        let mut settings = UiSettings {
+            close_action: crate::settings::CloseAction::Ask,
+            default_mount_mode: MountModeSetting::WinFsp,
+            language: crate::i18n::DEFAULT_LOCALE.to_owned(),
+            auto_connect: true,
+            auto_remount: vec![AutoRemountEntry {
+                profile_id: "p_0123456789abcdef".to_owned(),
+                mode: MountModeSetting::WinFsp,
+            }],
+        };
+        assert!(
+            !clear_auto_remount_on_exit(&mut settings),
+            "auto-connect on: clean exit must retain the last successful records"
+        );
+        assert_eq!(
+            settings.auto_remount,
+            vec![AutoRemountEntry {
+                profile_id: "p_0123456789abcdef".to_owned(),
+                mode: MountModeSetting::WinFsp,
+            }]
+        );
+        settings.auto_connect = false;
+        assert!(
+            clear_auto_remount_on_exit(&mut settings),
+            "auto-connect off: old clean-exit cleanup contract stays intact"
+        );
+        assert!(settings.auto_remount.is_empty());
+        assert!(!clear_auto_remount_on_exit(&mut settings));
+    }
+
+    #[test]
+    fn enabling_auto_connect_seeds_only_saved_active_links_and_keeps_existing_order() {
+        let mut saved = saved_profile(true);
+        saved.id = "p_0123456789abcdef".to_owned();
+        let mut no_saved = saved_profile(false);
+        no_saved.id = "p_1111111111111111".to_owned();
+        let mut not_listed = saved_profile(true);
+        not_listed.id = "p_2222222222222222".to_owned();
+        let profiles = vec![saved.clone(), no_saved];
+        let mut settings = UiSettings::default();
+        assert!(upsert_auto_remount(
+            &mut settings,
+            "p_aaaaaaaaaaaaaaaa",
+            MountModeSetting::WinFsp
+        ));
+        let links = vec![
+            MountLink {
+                drive: DriveLetter::parse("D").unwrap(),
+                profile_id: Some(saved.id.clone()),
+                mode: MountModeSetting::WebClient,
+            },
+            MountLink {
+                drive: DriveLetter::parse("E").unwrap(),
+                profile_id: Some("p_1111111111111111".to_owned()),
+                mode: MountModeSetting::WinFsp,
+            },
+            MountLink {
+                drive: DriveLetter::parse("F").unwrap(),
+                profile_id: Some(not_listed.id.clone()),
+                mode: MountModeSetting::WinFsp,
+            },
+            MountLink {
+                drive: DriveLetter::parse("G").unwrap(),
+                profile_id: None,
+                mode: MountModeSetting::WinFsp,
+            },
+            MountLink {
+                drive: DriveLetter::parse("H").unwrap(),
+                profile_id: Some("bad".to_owned()),
+                mode: MountModeSetting::WinFsp,
+            },
+        ];
+        assert!(seed_auto_remount_for_active_links(
+            &mut settings,
+            &links,
+            &profiles
+        ));
+        assert_eq!(
+            settings.auto_remount,
+            vec![
+                AutoRemountEntry {
+                    profile_id: "p_aaaaaaaaaaaaaaaa".to_owned(),
+                    mode: MountModeSetting::WinFsp,
+                },
+                AutoRemountEntry {
+                    profile_id: saved.id,
+                    mode: MountModeSetting::WebClient,
+                },
+            ]
+        );
+        assert!(
+            !seed_auto_remount_for_active_links(&mut settings, &links, &profiles),
+            "already seeded links are no change"
+        );
     }
 
     #[test]

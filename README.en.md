@@ -173,7 +173,7 @@ cargo build --workspace --release --locked --offline
 | <code>%APPDATA%\WinWebDAV\config.json</code> | Saved profiles: name, normalized URL, drive preference, username. No password or mount mode. |
 | <code>%APPDATA%\WinWebDAV\secrets\&lt;profile_id&gt;.dpapi</code> | Current-user DPAPI ciphertext saved only when “Remember password” is selected; cleared when remembering is turned off, identity no longer matches, or the profile is deleted. |
 | <code>%APPDATA%\WinWebDAV\mounts.json</code> | WebClient-managed mapping records only; WinFsp mode does not write it. |
-| <code>%APPDATA%\WinWebDAV\ui.json</code> | GUI preferences: close behavior, default mount mode, <code>language</code>, and auto-remount markers. No password, ciphertext, token, username, or URL. |
+| <code>%APPDATA%\WinWebDAV\ui.json</code> | GUI preferences: close behavior, default mount mode, <code>language</code>, <code>auto_connect</code>, and auto-remount markers. No password, ciphertext, token, username, or URL. |
 | <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinWebDAV</code> | Exists only after explicit opt-in and points to the current exe with <code>--minimized-to-tray</code>. |
 | <code>%APPDATA%\Microsoft\Windows\Network Shortcuts\</code> | “Network location” shortcuts created only in WebClient mode; no credentials. |
 
@@ -185,7 +185,7 @@ cargo build --workspace --release --locked --offline
 
 ## Auto-remount and troubleshooting
 
-**Auto-remount** runs only at launch with <code>--minimized-to-tray</code> and only when <code>ui.json</code> already contains records. A record is kept only after a successful mount with a confirmed saved password. Each record uses its own recorded mode; a failure never triggers a retry in the other mode. Profiles without a saved password, deleted profiles, plain HTTP URLs, and non-HTTPS URLs are not remounted automatically. Stale records are cleaned up with a clear notice. If cleanup cannot be persisted, the status area and tray balloon say so explicitly.
+**Auto-connect** is controlled by the “Auto-connect previously successful profiles on startup (including manual launches)” switch on the Settings page and is off by default. When enabled, both autostart (<code>--minimized-to-tray</code>) and normal launches reconnect the last successfully mounted profiles that still have a saved password in the background, using each record’s actual mode; a failure never falls back to another mode and does not block other drives. A record is kept only after a successful mount with a confirmed saved password. Profiles without a saved password, deleted profiles, plain HTTP URLs, and non-HTTPS URLs are not reconnected automatically. Stale records are cleaned up with a clear notice. If cleanup cannot be persisted, the status area and tray balloon say so explicitly. While the switch is enabled, a clean explicit exit (direct close or tray exit) keeps these successful records so the next autostart or manual launch can reconnect them; explicitly disconnecting one drive, cancelling password saving, or deleting a profile still removes its record. With the switch off, a clean explicit exit clears the records as before. Enabling the switch also records any currently mounted profiles that have saved passwords, using their actual mode.
 
 | Symptom | What to try |
 | --- | --- |
