@@ -52,6 +52,15 @@ impl LaunchMode {
             Self::Normal
         }
     }
+
+    /// 结合 ui.json.silent_start 得到最终启动方式：手动启动在开启静默时与托盘参数等效；
+    /// 显式 --minimized-to-tray（开机自启）不受开关影响始终静默，显式 false 才显示主窗口。
+    pub fn with_silent_setting(self, silent_start: bool) -> Self {
+        match (self, silent_start) {
+            (Self::Normal, true) => Self::MinimizedToTray,
+            _ => self,
+        }
+    }
 }
 
 /// 形成 Run 值数据的唯一函数：ASCII 双引号包裹 exe 绝对路径，后跟一个空格与精确参数。
@@ -543,6 +552,29 @@ mod tests {
                 OsString::from("其它"),
                 OsString::from("--minimized-to-tray")
             ]),
+            LaunchMode::MinimizedToTray
+        );
+    }
+
+    #[test]
+    fn silent_setting_hides_manual_launch_but_never_makes_boot_flag_visible() {
+        // 默认（开启）：手动启动等同 --minimized-to-tray，直接常驻托盘。
+        assert_eq!(
+            LaunchMode::Normal.with_silent_setting(true),
+            LaunchMode::MinimizedToTray
+        );
+        // 显式关闭：手动启动仍显示主窗口。
+        assert_eq!(
+            LaunchMode::Normal.with_silent_setting(false),
+            LaunchMode::Normal
+        );
+        // 开机自启（显式参数）无论设置如何都静默到托盘。
+        assert_eq!(
+            LaunchMode::MinimizedToTray.with_silent_setting(true),
+            LaunchMode::MinimizedToTray
+        );
+        assert_eq!(
+            LaunchMode::MinimizedToTray.with_silent_setting(false),
             LaunchMode::MinimizedToTray
         );
     }

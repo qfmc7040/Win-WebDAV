@@ -764,6 +764,7 @@ mod tests {
             default_mount_mode: MountModeSetting::WinFsp,
             language: crate::i18n::DEFAULT_LOCALE.to_owned(),
             auto_connect: true,
+            silent_start: true,
             auto_remount: vec![AutoRemountEntry {
                 profile_id: "p_0123456789abcdef".to_owned(),
                 mode: MountModeSetting::WinFsp,
@@ -1019,6 +1020,7 @@ mod tests {
             default_mount_mode: MountModeSetting::WebClient,
             language: crate::i18n::DEFAULT_LOCALE.to_owned(),
             auto_connect: false,
+            silent_start: true,
             auto_remount: vec![],
         };
         assert!(apply_record_update(

@@ -29,6 +29,7 @@ use crate::app::{pump_ui_actions, wnd_proc, AppState};
 use crate::autostart::LaunchMode;
 use crate::layout::Layout;
 use crate::model;
+use crate::settings::UiStore;
 use crate::single_instance::{self, LaunchOutcome};
 use crate::theme;
 use crate::util::to_wide;
@@ -124,10 +125,20 @@ pub fn run_gui() -> Result<(), String> {
             LaunchOutcome::RunPrimary(guard) => guard,
             LaunchOutcome::HandledByExisting => return Ok(()),
         };
-    // --minimized-to-tray 创建窗口时附带 WS_EX_NOACTIVATE，并在整个隐藏常驻期间保留该样式：
+    // 单实例仲裁完成后才解析数据目录并预读 ui.json：首次运行迁移只发生一次，重复实例不会触碰数据。
+    // 必须在创建主窗口前读取 silent_start，才能决定是否附带 WS_EX_NOACTIVATE 并保持隐藏。
+    let resolved_storage = winwebdav_core::resolve_storage().ok();
+    let (store, loaded) = match &resolved_storage {
+        Some(resolved) => UiStore::with_data_dir(&resolved.data_dir),
+        None => UiStore::from_env(),
+    };
+    // 静默启动：显式 --minimized-to-tray（开机自启）始终静默；手动启动（无该参数）在
+    // ui.json.silent_start=true 时同样直接常驻托盘。设置缺省为 true，显式 false 才显示主窗口。
+    let effective_launch_mode = launch_mode.with_silent_setting(loaded.settings.silent_start);
+    // 隐藏启动创建窗口时附带 WS_EX_NOACTIVATE，并在整个隐藏常驻期间保留该样式：
     // 不抢夺前台/不激活、不显示任务栏按钮。只有真正要显示主窗口时（普通启动/托盘失败回退/
     // 托盘双击或菜单显示）才由 win::allow_activation 去掉该位，再 ShowWindow + SetForegroundWindow。
-    let create_ex_style = if launch_mode == LaunchMode::MinimizedToTray {
+    let create_ex_style = if effective_launch_mode == LaunchMode::MinimizedToTray {
         WINDOW_EX_STYLE | WS_EX_NOACTIVATE
     } else {
         WINDOW_EX_STYLE
@@ -199,17 +210,18 @@ pub fn run_gui() -> Result<(), String> {
     let layout = Layout::new(dpi);
     let controls = win::create_controls(hwnd, hinstance, &layout);
     let queue = Arc::new(Mutex::new(VecDeque::new()));
-    // 在创建界面状态前解析数据目录：首次运行会把旧版 %APPDATA% 数据复制到安装目录 data\，
-    // 不可写时回退旧目录；解析失败时仍让界面以不可持久化的内存默认值启动并给出提示。
-    let resolved_storage = winwebdav_core::resolve_storage().ok();
+    // 数据目录已在仲裁后解析（失败时为 None，界面仍以不可持久化的内存默认值启动并给出提示）；
+    // 直接复用同一份 UiStore 与已加载设置，避免窗口样式与实际启动行为在两次读取之间不一致。
     let mut state = Box::new(AppState::new(
         hwnd,
         dpi,
         layout,
         controls,
         queue,
-        launch_mode,
+        effective_launch_mode,
         resolved_storage,
+        store,
+        loaded,
     ));
     state.initialize();
     let state_ptr = Box::into_raw(state);

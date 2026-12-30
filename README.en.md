@@ -31,6 +31,7 @@ Native Win32 desktop app · Written in Rust · In-app WinFsp 2.2 virtual disk by
 - **Honest capacity reporting and upload compatibility**: when the server returns a valid quota, WinWebDAV shows total / used / free. When it cannot be determined, the app says “Capacity unknown” and never substitutes local disk capacity. So that Windows Explorer can copy and upload normally, the volume reports a fixed compatibility allowance to the OS; it is only a client-side gate, not the real cloud quota.
 - **Large-file uploads**: small files up to 1 MiB keep the in-memory mirror. Larger files get a per-handle private staging file in the system temporary directory; when writing completes (or on the final chunk when Explorer has fixed the length), the content is streamed to the server in a single PUT, with Cleanup as the fallback commit and the staging data kept for retry on failure. The server no longer receives the whole file again for every chunk. The staging limit is 1 TiB per file and also depends on free space on the local temporary drive, the network, and the WebDAV service; closing the handle deletes the staging file.
 - **Tray resident**: left-click opens the main window; right-click opens a context menu for startup, display language, and close behavior.
+- **Silent startup (on by default)**: launch at Windows sign-in and manual launches both go straight to the system tray without opening or activating the main window. The Settings → Preferences checkbox “Silent startup (run in the tray without opening the window on sign-in or manual launch)” controls manual launches: clear it and save, and the next manual launch shows the main window, while launch at sign-in (<code>--minimized-to-tray</code>) always stays silent. Older <code>ui.json</code> files without <code>silent_start</code> are treated as enabled. If the tray icon cannot be created, the app falls back to showing the main window with a notice. A manual relaunch while the app is already running still reveals the existing main window through the single-instance behavior.
 - **Single-instance reuse**: each Windows logon session keeps one GUI main instance. Double-clicking the shortcut while the app is already running only shows, restores, and foregrounds the existing process's main window instead of creating a second resident process. A repeated <code>--minimized-to-tray</code> launch exits silently without revealing a window hidden in the tray.
 - **Close policy**: ask every time, minimize to tray, or close directly. Direct close and tray Exit safely unmount drives owned by this instance first.
 - **Launch at sign-in**: only an explicit user action writes the current-user <code>HKCU\...\Run</code> value. No service or machine-wide setting is installed.
@@ -71,7 +72,7 @@ Start-Process -FilePath .\dist\WinWebDAV-Setup.exe `
 
 ## Quick start
 
-1. Start **WinWebDAV**; it opens on **Home · Connect to WebDAV**.
+1. Start **WinWebDAV**. It starts silently by default: no main window opens; click the tray icon to open the app on **Home · Connect to WebDAV**.
 2. Enter a **profile name** (optional), the **WebDAV URL**, **username**, and **password**; or choose an existing entry from **Saved profile**.
 3. Pick a drive letter (automatic selection by default) and a mount mode (in-app WinFsp by default). Select “Remember password” if you want DPAPI-protected storage.
 4. Click **Connect**. On success, open **Mount** to see the drive, mode, owner, and real capacity, and use “Switch to this drive (Explorer)” if needed.
@@ -175,7 +176,7 @@ cargo build --workspace --release --locked --offline
 | <code>%APPDATA%\WinWebDAV\config.json</code> | Saved profiles: name, normalized URL, drive preference, username. No password or mount mode. |
 | <code>%APPDATA%\WinWebDAV\secrets\&lt;profile_id&gt;.dpapi</code> | Current-user DPAPI ciphertext saved only when “Remember password” is selected; cleared when remembering is turned off, identity no longer matches, or the profile is deleted. |
 | <code>%APPDATA%\WinWebDAV\mounts.json</code> | WebClient-managed mapping records only; WinFsp mode does not write it. |
-| <code>%APPDATA%\WinWebDAV\ui.json</code> | GUI preferences: close behavior, default mount mode, <code>language</code>, <code>auto_connect</code>, and auto-remount markers. No password, ciphertext, token, username, or URL. |
+| <code>%APPDATA%\WinWebDAV\ui.json</code> | GUI preferences: close behavior, default mount mode, <code>language</code>, <code>auto_connect</code>, <code>silent_start</code>, and auto-remount markers. No password, ciphertext, token, username, or URL. |
 | <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinWebDAV</code> | Exists only after explicit opt-in and points to the current exe with <code>--minimized-to-tray</code>. |
 | <code>%APPDATA%\Microsoft\Windows\Network Shortcuts\</code> | “Network location” shortcuts created only in WebClient mode; no credentials. |
 

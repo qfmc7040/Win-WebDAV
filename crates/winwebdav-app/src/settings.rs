@@ -113,6 +113,8 @@ pub struct UiSettings {
     pub language: String,
     /// 启动（含开机自启与手动打开）后是否自动重连上次成功的配置；默认关闭。
     pub auto_connect: bool,
+    /// 静默启动：开机自启或手动启动时直接常驻托盘，不显示主窗口；旧文件缺失该字段时默认开启。
+    pub silent_start: bool,
     pub auto_remount: Vec<AutoRemountEntry>,
 }
 
@@ -123,6 +125,7 @@ impl Default for UiSettings {
             default_mount_mode: MountModeSetting::WinFsp,
             language: i18n::DEFAULT_LOCALE.to_owned(),
             auto_connect: false,
+            silent_start: true,
             auto_remount: Vec::new(),
         }
     }
@@ -138,6 +141,7 @@ pub enum SettingsError {
     InvalidMountMode,
     InvalidAutoRemount,
     InvalidAutoConnect,
+    InvalidSilentStart,
     InvalidLanguage,
     ReadFailed,
     NotUtf8,
@@ -153,6 +157,7 @@ impl fmt::Display for SettingsError {
             Self::InvalidMountMode => "settings.error.invalid_mount_mode",
             Self::InvalidAutoRemount => "settings.error.invalid_auto_remount",
             Self::InvalidAutoConnect => "settings.error.invalid_auto_connect",
+            Self::InvalidSilentStart => "settings.error.invalid_silent_start",
             Self::InvalidLanguage => "settings.error.invalid_language",
             Self::ReadFailed => "settings.error.read_failed",
             Self::NotUtf8 => "settings.error.not_utf8",
@@ -543,6 +548,13 @@ impl UiSettings {
             Some(_) => return Err(SettingsError::InvalidAutoConnect),
         };
 
+        // 静默启动为新增字段：旧版 ui.json 缺失时按新默认开启，显式 false 才恢复手动启动显示主窗口。
+        let silent_start = match last_member(&object, "silent_start") {
+            None => true,
+            Some(JsonValue::Bool(value)) => *value,
+            Some(_) => return Err(SettingsError::InvalidSilentStart),
+        };
+
         let auto_remount = match last_member(&object, "auto_remount") {
             None => Vec::new(),
             Some(JsonValue::Array(items)) => {
@@ -580,6 +592,7 @@ impl UiSettings {
             default_mount_mode,
             language,
             auto_connect,
+            silent_start,
             auto_remount,
         })
     }
@@ -597,6 +610,8 @@ impl UiSettings {
         push_json_string(&mut out, &self.language);
         out.push_str(",\n  \"auto_connect\": ");
         out.push_str(if self.auto_connect { "true" } else { "false" });
+        out.push_str(",\n  \"silent_start\": ");
+        out.push_str(if self.silent_start { "true" } else { "false" });
         out.push_str(",\n");
         if self.auto_remount.is_empty() {
             out.push_str("  \"auto_remount\": []\n}\n");
@@ -879,6 +894,7 @@ mod tests {
         "close_action": "minimize_to_tray",
         "default_mount_mode": "webclient",
         "language": "en-US",
+        "silent_start": false,
         "auto_remount": [
             { "profile_id": "p_0123456789abcdef", "mode": "winfsp" },
             { "profile_id": "p_fedcba9876543210", "mode": "webclient" }
@@ -892,6 +908,7 @@ mod tests {
         assert_eq!(settings.close_action, CloseAction::Ask);
         assert_eq!(settings.default_mount_mode, MountModeSetting::WinFsp);
         assert_eq!(settings.language, "zh-CN");
+        assert!(settings.silent_start, "silent startup is the default");
         assert!(settings.auto_remount.is_empty());
         assert_eq!(CloseAction::default(), CloseAction::Ask);
         assert_eq!(MountModeSetting::default(), MountModeSetting::WinFsp);
@@ -907,6 +924,10 @@ mod tests {
         assert_eq!(parsed.close_action, CloseAction::MinimizeToTray);
         assert_eq!(parsed.default_mount_mode, MountModeSetting::WebClient);
         assert_eq!(parsed.language, "en-US");
+        assert!(
+            !parsed.silent_start,
+            "explicit false must restore a visible launch"
+        );
         assert_eq!(parsed.auto_remount.len(), 2);
         assert_eq!(parsed.auto_remount[0].profile_id, "p_0123456789abcdef");
         assert_eq!(parsed.auto_remount[0].mode, MountModeSetting::WinFsp);
@@ -953,7 +974,8 @@ mod tests {
                 "close_action",
                 "default_mount_mode",
                 "language",
-                "schema_version"
+                "schema_version",
+                "silent_start"
             ]
         );
         assert!(matches!(
@@ -977,6 +999,10 @@ mod tests {
         );
         assert!(matches!(
             last_member(&object, "auto_connect"),
+            Some(JsonValue::Bool(false))
+        ));
+        assert!(matches!(
+            last_member(&object, "silent_start"),
             Some(JsonValue::Bool(false))
         ));
         let Some(JsonValue::Array(items)) = last_member(&object, "auto_remount") else {
@@ -1009,7 +1035,7 @@ mod tests {
         let empty = UiSettings::default().to_json();
         assert_eq!(
             empty,
-            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"language\": \"zh-CN\",\n  \"auto_connect\": false,\n  \"auto_remount\": []\n}\n"
+            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"language\": \"zh-CN\",\n  \"auto_connect\": false,\n  \"silent_start\": true,\n  \"auto_remount\": []\n}\n"
         );
         let lowered = text.to_lowercase();
         for forbidden in [
@@ -1212,6 +1238,18 @@ mod tests {
             (
                 r#"{"schema_version":1,"auto_connect":null}"#,
                 SettingsError::InvalidAutoConnect,
+            ),
+            (
+                r#"{"schema_version":1,"silent_start":"true"}"#,
+                SettingsError::InvalidSilentStart,
+            ),
+            (
+                r#"{"schema_version":1,"silent_start":1}"#,
+                SettingsError::InvalidSilentStart,
+            ),
+            (
+                r#"{"schema_version":1,"silent_start":null}"#,
+                SettingsError::InvalidSilentStart,
             ),
             (
                 r#"{"schema_version":1,"auto_remount":{}}"#,
@@ -1545,5 +1583,32 @@ mod tests {
         )
         .unwrap();
         assert!(!duplicate.auto_connect);
+    }
+
+    #[test]
+    fn silent_start_defaults_on_for_old_files_and_roundtrips_true_false() {
+        let defaults = UiSettings::default();
+        assert!(defaults.silent_start, "silent startup is on by default");
+        // 旧版 ui.json 没有 silent_start 字段（甚至可能没有 auto_connect）：升级后按新默认静默启动。
+        let legacy = UiSettings::from_json(r#"{"schema_version":1,"close_action":"ask"}"#).unwrap();
+        assert!(legacy.silent_start);
+        let minimal = UiSettings::from_json(r#"{"schema_version":1}"#).unwrap();
+        assert!(minimal.silent_start);
+        assert_eq!(minimal, defaults);
+        for expected in [true, false] {
+            let settings = UiSettings {
+                silent_start: expected,
+                ..UiSettings::default()
+            };
+            let restored = UiSettings::from_json(&settings.to_json()).unwrap();
+            assert_eq!(restored.silent_start, expected);
+            assert_eq!(restored, settings);
+        }
+        // 重复键以最后出现的值为准，与其它字段一致。
+        let duplicate = UiSettings::from_json(
+            r#"{"schema_version":1,"silent_start":false,"silent_start":true}"#,
+        )
+        .unwrap();
+        assert!(duplicate.silent_start);
     }
 }

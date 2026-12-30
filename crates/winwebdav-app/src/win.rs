@@ -65,7 +65,7 @@ use crate::model::{
     IDC_NAV_MOUNT, IDC_NAV_SETTINGS, IDC_NEW_PROFILE, IDC_OPEN_EXPLORER, IDC_PAGE_SUBTITLE,
     IDC_PAGE_TITLE, IDC_PASSWORD_EDIT, IDC_PROFILE_COMBO, IDC_RADIO_CLOSE_ASK,
     IDC_RADIO_CLOSE_EXIT, IDC_RADIO_CLOSE_MINIMIZE, IDC_REFRESH, IDC_REMEMBER_CHECK,
-    IDC_SAVE_PROFILE, IDC_STATUS_EDIT, IDC_URL_EDIT, IDC_USERNAME_EDIT,
+    IDC_SAVE_PROFILE, IDC_SILENT_START_CHECK, IDC_STATUS_EDIT, IDC_URL_EDIT, IDC_USERNAME_EDIT,
 };
 use crate::util::{to_wide, wipe_u16};
 
@@ -132,6 +132,8 @@ pub struct Controls {
     pub autostart_check: HWND,
     /// 启动后自动连接上次成功配置的开关（默认关闭）。
     pub auto_connect_check: HWND,
+    /// 静默启动开关：开机或手动启动直接常驻托盘，不弹出主窗口（默认开启）。
+    pub silent_start_check: HWND,
     /// 软件数据目录标签、只读路径、更改/恢复默认按钮与说明。
     pub label_cache_dir: HWND,
     pub cache_dir_edit: HWND,
@@ -155,7 +157,7 @@ pub struct Controls {
 
 impl Controls {
     /// 全部控件句柄，供统一设置字体等操作使用。
-    pub fn handles(&self) -> [HWND; 64] {
+    pub fn handles(&self) -> [HWND; 65] {
         [
             self.caption,
             self.nav_home,
@@ -207,6 +209,7 @@ impl Controls {
             self.remember_check,
             self.autostart_check,
             self.auto_connect_check,
+            self.silent_start_check,
             self.label_cache_dir,
             self.cache_dir_edit,
             self.cache_browse,
@@ -516,6 +519,17 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         layout.auto_connect_check,
         None,
     );
+    let silent_start_check = create_child(
+        parent,
+        hinstance,
+        "BUTTON",
+        i18n::t("win.silent_start"),
+        tab | (BS_AUTOCHECKBOX as u32),
+        0,
+        IDC_SILENT_START_CHECK,
+        layout.silent_start_check,
+        None,
+    );
     let group_preferences = create_child(
         parent,
         hinstance,
@@ -803,6 +817,7 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         remember_check,
         autostart_check,
         auto_connect_check,
+        silent_start_check,
         label_cache_dir,
         cache_dir_edit,
         cache_browse,

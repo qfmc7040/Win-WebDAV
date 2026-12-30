@@ -46,7 +46,9 @@ use crate::lifecycle::{ExitController, ExitTrigger};
 use crate::messages;
 use crate::model::{self, HttpRisk, Page, StatusLevel, StatusUpdate};
 use crate::remount::{self, AutoRemountReport, MountLink, RecordUpdate};
-use crate::settings::{CloseAction, LoadStatus, MountModeSetting, SaveError, UiSettings, UiStore};
+use crate::settings::{
+    CloseAction, LoadStatus, LoadedUiSettings, MountModeSetting, SaveError, UiSettings, UiStore,
+};
 use crate::theme;
 use crate::tray::{self, PopupMenu, TrayDriveStatus, TrayIcon};
 use crate::util::{sanitize_inline, to_edit_text, to_wide};
@@ -159,12 +161,11 @@ impl AppState {
         queue: JobQueue,
         launch_mode: LaunchMode,
         storage: Option<StorageResolution>,
+        store: UiStore,
+        loaded: LoadedUiSettings,
     ) -> Self {
-        let (store, loaded) = match &storage {
-            Some(resolved) => UiStore::with_data_dir(&resolved.data_dir),
-            None => UiStore::from_env(),
-        };
-        // ui.json 已校验 language 必为已注册语言；先选定当前线程语言，再生成启动提示等全部文案。
+        // ui.json 已由 run_gui 预读（静默启动需在创建窗口前决定样式）；language 必为已注册语言，
+        // 先选定当前线程语言，再生成启动提示等全部文案。
         let _ = i18n::set_locale(&loaded.settings.language);
         let mut startup_notice = match &loaded.status {
             LoadStatus::Invalid(error) => Some(messages::format_settings_invalid(*error).text),
@@ -273,6 +274,7 @@ impl AppState {
             self.autostart_state == AutostartState::Enabled,
         );
         win::set_check(c.auto_connect_check, self.settings.auto_connect);
+        win::set_check(c.silent_start_check, self.settings.silent_start);
         self.update_cache_path_text();
         // 关于页只读声明全文（编译期内嵌完整 THIRD-PARTY-NOTICES）与设置页单选初始回显。
         win::set_text(c.about_detail, &to_edit_text(&about::about_detail_text()));
@@ -425,6 +427,7 @@ impl AppState {
         win::set_text(c.remember_check, t("win.remember"));
         win::set_text(c.autostart_check, t("win.autostart"));
         win::set_text(c.auto_connect_check, t("win.auto_connect"));
+        win::set_text(c.silent_start_check, t("win.silent_start"));
         win::set_text(c.group_preferences, t("win.group.preferences"));
         win::set_text(c.about_card, t("win.group.about"));
         for card in [
@@ -529,6 +532,7 @@ impl AppState {
         win::place(c.remember_check, l.remember_check, None);
         win::place(c.autostart_check, l.autostart_check, None);
         win::place(c.auto_connect_check, l.auto_connect_check, None);
+        win::place(c.silent_start_check, l.silent_start_check, None);
         win::place(c.connect, l.connect, None);
         win::place(c.save_profile, l.save_profile, None);
         win::place(c.hint_connect, l.hint_connect, None);
@@ -614,6 +618,7 @@ impl AppState {
             c.mode_combo,
             c.autostart_check,
             c.auto_connect_check,
+            c.silent_start_check,
             c.label_cache_dir,
             c.cache_dir_edit,
             c.cache_browse,
@@ -1106,6 +1111,7 @@ impl AppState {
         win::enable(c.connect, !busy);
         win::enable(c.save_profile, !busy);
         win::enable(c.auto_connect_check, !busy);
+        win::enable(c.silent_start_check, !busy);
         // 更改数据目录会重建服务，必须先确保没有任何由本实例托管的盘符。
         let can_switch_dir = !busy && !self.drives.iter().any(|drive| drive.managed);
         win::enable(c.cache_browse, can_switch_dir);
@@ -1411,6 +1417,45 @@ impl AppState {
         }
     }
 
+    /// 用户切换“静默启动”：立即原子保存 ui.json.silent_start；失败回滚复选框与内存值。
+    /// 仅影响之后的启动；本次已在运行的进程（无论主窗口可见与否）不切换显示状态。
+    fn on_silent_start_toggled(&mut self) {
+        let c = self.controls;
+        if self.pending.is_some() || self.exit.is_exiting() {
+            win::set_check(c.silent_start_check, self.settings.silent_start);
+            return;
+        }
+        let desired = win::get_check(c.silent_start_check);
+        let previous = self.settings.silent_start;
+        if desired == previous {
+            win::set_check(c.silent_start_check, previous);
+            return;
+        }
+        let mut candidate = self.settings.clone();
+        candidate.silent_start = desired;
+        match self.store.save(&candidate) {
+            Ok(()) => {
+                self.settings = candidate;
+                self.startup_notice = None;
+                let key = if desired {
+                    "app.status.silent_start_enabled"
+                } else {
+                    "app.status.silent_start_disabled"
+                };
+                self.set_status(StatusLevel::Info, t(key));
+            }
+            Err(error) => {
+                self.settings.silent_start = previous;
+                win::set_check(c.silent_start_check, previous);
+                let text = tf(
+                    "app.status.silent_start_failed",
+                    &[("error", &error.to_string())],
+                );
+                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+            }
+        }
+    }
+
     /// 切换软件数据目录：复制当前数据或接管目标已有数据，立即重载设置并重建核心服务。
     /// 仅在没有任何在途任务与本应用托管挂载时调用，避免旧服务析构误卸载正在使用的盘符。
     fn apply_data_dir_target(&mut self, target: &Path) {
@@ -1458,6 +1503,7 @@ impl AppState {
             let _ = i18n::set_current(index);
         }
         win::set_check(self.controls.auto_connect_check, self.settings.auto_connect);
+        win::set_check(self.controls.silent_start_check, self.settings.silent_start);
         self.sync_mode_combo();
         self.sync_close_action_controls();
         self.rebuild_profile_combo();
@@ -1854,6 +1900,10 @@ impl AppState {
         }
         if id == model::IDC_AUTO_CONNECT_CHECK {
             self.on_auto_connect_toggled();
+            return;
+        }
+        if id == model::IDC_SILENT_START_CHECK {
+            self.on_silent_start_toggled();
             return;
         }
         if id == model::IDC_LICENSE_URL {

@@ -106,6 +106,8 @@ pub const IDC_LABEL_LANGUAGE: u16 = 1225;
 pub const IDC_LANGUAGE_COMBO: u16 = 1226;
 /// 设置页：启动后自动连接开关。
 pub const IDC_AUTO_CONNECT_CHECK: u16 = 1230;
+/// 设置页：静默启动开关（开机或手动启动直接常驻托盘）。
+pub const IDC_SILENT_START_CHECK: u16 = 1237;
 /// 设置页：软件数据目录标签、只读路径、选择与恢复默认按钮、说明。
 pub const IDC_LABEL_CACHE_DIR: u16 = 1231;
 pub const IDC_CACHE_DIR_EDIT: u16 = 1232;

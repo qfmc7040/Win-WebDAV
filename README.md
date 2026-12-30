@@ -31,6 +31,7 @@
 - **真实容量与上传兼容**：服务端提供有效配额时显示总计 / 已用 / 可用；无法确定时界面明确显示“容量未知”，绝不用本地磁盘容量冒充。为让 Windows 资源管理器正常复制和上传，卷信息会向系统提供一个固定的兼容可用空间；它只是客户端放行值，不是网盘真实配额。
 - **大文件上传**：1 MiB 以内的小文件沿用内存镜像；更大的文件由每个写入句柄在系统临时目录建立私有暂存文件，写完（资源管理器先定长时在最后一块写入）以流式 PUT 上传一次，Cleanup 兜底提交，失败保留暂存并可重试。远端不再按分块反复收到整个文件；单文件暂存上限 1 TiB，实际还受本地临时盘剩余空间、网络与网盘限制；关闭句柄即删除暂存文件。
 - **托盘常驻**：左键单击直接打开主窗口；右键打开设置菜单，可切换开机自启、界面语言与关闭行为。托盘使用 Windows 通知图标 v4 回调并兼容旧事件，减少点击响应等待。
+- **静默启动（默认开启）**：开机自启或手动启动都直接常驻系统托盘，不弹出、不激活主窗口。设置页“功能偏好”提供“静默启动（开机或手动启动时直接运行在托盘，不弹出主窗口）”复选框；取消勾选并保存后，下次手动启动显示主窗口，而开机自启（<code>--minimized-to-tray</code>）始终静默到托盘。旧版 <code>ui.json</code> 缺少 <code>silent_start</code> 字段时按开启处理；托盘图标不可用时回退显示主窗口并提示。应用已在运行时再次手动启动，仍按单实例规则唤出原主窗口。
 - **单实例复用**：同一 Windows 登录会话只保留一个 GUI 主实例。应用已在运行时再次双击快捷方式，只显示、恢复并前置原进程的主窗口，不再创建第二个常驻进程；以 <code>--minimized-to-tray</code> 重复启动则静默退出，不会把隐藏到托盘的主实例唤出。
 - **关闭策略**：每次询问、最小化到托盘、直接关闭三种选择；直接关闭与托盘退出都会先安全卸载本实例挂载。
 - **开机自启**：只在用户明确勾选时写入当前用户 <code>HKCU\...\Run</code>，不安装服务、不改系统级设置。
@@ -73,7 +74,7 @@ Start-Process -FilePath .\dist\WinWebDAV-Setup.exe `
 
 ## 快速上手
 
-1. 启动 **WinWebDAV**，停留在“首页 · 连接 WebDAV”。
+1. 启动 **WinWebDAV**（默认静默启动：不弹出主窗口，单击托盘图标打开界面），停留在“首页 · 连接 WebDAV”。
 2. 直接填写 **配置名称**（可选）、**WebDAV 地址**、**用户名**与**密码**；或从“已保存配置”下拉框选择已有配置。
 3. 选择盘符（默认自动选择空闲盘符）、挂载方式（默认应用内 WinFsp），需要时勾选“记住密码”。
 4. 点击 **连接**。成功后可在“挂载”页看到盘符、方式、归属与真实容量，也可点击“切换到此盘（资源管理器）”。
@@ -177,7 +178,7 @@ cargo build --workspace --release --locked --offline
 | <code>&lt;数据目录&gt;\config.json</code> | 已保存配置：名称、规范化 URL、盘符偏好、用户名；不含密码或挂载模式。 |
 | <code>&lt;数据目录&gt;\secrets\&lt;profile_id&gt;.dpapi</code> | 仅勾选“记住密码”时保存的当前用户 DPAPI 密文；取消记住、身份变化或删除配置时清除。 |
 | <code>&lt;数据目录&gt;\mounts.json</code> | 仅 WebClient 托管映射记录；WinFsp 模式不写。 |
-| <code>&lt;数据目录&gt;\ui.json</code> | GUI 偏好：关闭行为、默认挂载方式、<code>language</code>、<code>auto_connect</code>、自动重挂标记。不含密码、密文、令牌、用户名或 URL。 |
+| <code>&lt;数据目录&gt;\ui.json</code> | GUI 偏好：关闭行为、默认挂载方式、<code>language</code>、<code>auto_connect</code>、<code>silent_start</code>、自动重挂标记。不含密码、密文、令牌、用户名或 URL。 |
 | <code>%APPDATA%\WinWebDAV\storage.json</code> | 数据目录定位文件，记录当前实际数据目录（绝对路径）。默认数据目录为 <code>&lt;安装目录&gt;\data</code>，可在设置页更改或恢复默认。首次启动自动从旧版 APPDATA 复制迁移，旧文件保留不删除；切换时目标已有应用数据则直接使用，不覆盖目标文件。 |
 | <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinWebDAV</code> | 仅在用户显式启用时存在，指向当前 exe 并带 <code>--minimized-to-tray</code>。 |
 | <code>%APPDATA%\Microsoft\Windows\Network Shortcuts\</code> | 仅 WebClient 模式创建的“网络位置”快捷方式，不含凭据。 |
