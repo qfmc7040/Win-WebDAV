@@ -1,11 +1,16 @@
 //! WinFsp 虚拟磁盘：把 WebDAV 元数据/内容经 FileSystemContext 暴露为盘符。
-//! 原型写策略：未修改的只读句柄按 Range 访问远端；首次写入/截断时把整个文件加载到句柄私有内存镜像，
-//! 每次 write/overwrite/truncate 同步整文件 PUT，仅成功后提交内存状态。单文件镜像上限见 MAX_BUFFER_BYTES。
+//! 写策略：未修改的只读句柄按 Range 访问远端；小文件（不超过 STAGING_THRESHOLD_BYTES）沿用句柄私有内存镜像，
+//! 每次 write/truncate 同步整文件 PUT，仅成功后提交内存状态。超过阈值的写入改用磁盘暂存：写入只落本地临时文件，
+//! 定长文件在最后一块覆盖写入时（或显式 Flush）流式 PUT 一次，Cleanup 兜底提交尚未上传的暂存内容；
+//! 这样大文件上传的远端流量与服务端存储次数不再随分块次数平方放大，也不受单文件内存上限约束。
 //! 容量仅来自同一成功 PROPFIND 的真实配额。
 //! 目录元数据在进程内短期缓存：一次成功的 Depth:1 PROPFIND 同时服务 open/stat/read_directory/get_volume_info，
 //! 避免资源管理器打开盘符或读取子项属性时对同一目录反复发起网络请求；本地写入/删除/重命名后立即失效相关缓存。
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -241,8 +246,14 @@ const ALLOCATION_UNIT: u64 = 4096;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FSP_CLEANUP_DELETE: u32 = 0x1;
-/// 单个打开写入句柄的本地整文件镜像上限；超过时在任何修改/网络调用前返回 STATUS_INSUFFICIENT_RESOURCES。
+/// 纯内存候选写 helper 与旧单次 PUT 快速路径的单镜像上限；句柄写入超过 `STAGING_THRESHOLD_BYTES` 后改用磁盘暂存，
+/// 不再受该值约束。超过该上限的纯内存候选仍返回 STATUS_INSUFFICIENT_RESOURCES。
 pub const MAX_BUFFER_BYTES: u64 = 32 * 1024 * 1024;
+/// 句柄写缓冲超过该值时从内存镜像切换为本地临时文件暂存（1 MiB）。
+/// 小文件保留逐次同步 PUT 的原有错误语义；较大的普通文件只写本地暂存并在完成时流式上传一次。
+const STAGING_THRESHOLD_BYTES: u64 = 1024 * 1024;
+/// 单个句柄暂存文件的逻辑大小上限（1 TiB），超过时返回 STATUS_INSUFFICIENT_RESOURCES，防止异常长度拖垮本地磁盘。
+pub const MAX_STAGED_FILE_BYTES: u64 = 1 << 40;
 /// 服务端未提供有效配额时，仅向 WinFsp/Windows 卷信息报告的兼容空间（1 PiB）。
 /// 资源管理器在复制/上传前用卷可用空间做预检，0 会被误判为磁盘已满而拒绝写入；
 /// 该值只是让系统复制流程放行的客户端兼容上限，不是网盘容量。
@@ -496,18 +507,117 @@ fn synthetic_file_info(path: &str, attrs: u32, now: u64, allocation: u64) -> Fil
     }
 }
 
-/// 句柄私有缓冲状态。整文件镜像只在首次需要写/截断或新建时存在，全部修改已同步 PUT 成功后才提交到内存。
+/// 本地临时暂存文件：承载超过内存阈值的上传内容。Drop 时先关闭句柄再删除文件，句柄关闭即回收，不跨会话保留。
+struct StagedFile {
+    file: Option<File>,
+    path: PathBuf,
+}
+impl StagedFile {
+    fn create() -> io::Result<Self> {
+        static NEXT_STAGED_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir();
+        for _ in 0..128 {
+            let id = NEXT_STAGED_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = dir.join(format!(
+                "winwebdav-upload-{}-{nanos:x}-{id}.part",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    return Ok(Self {
+                        file: Some(file),
+                        path,
+                    })
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "无法创建唯一的上传暂存文件",
+        ))
+    }
+
+    fn handle(&mut self) -> io::Result<&mut File> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("上传暂存文件已关闭"))
+    }
+
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        let file = self.handle()?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(data)
+    }
+
+    fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let file = self.handle()?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
+    }
+
+    fn set_len(&mut self, len: u64) -> io::Result<()> {
+        self.handle()?.set_len(len)
+    }
+
+    /// 打开独立的只读句柄供流式 PUT 读取，不复用可能带写偏移的句柄。
+    fn new_reader(&self) -> io::Result<File> {
+        File::open(&self.path)
+    }
+}
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            drop(file);
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// 暂存文件 I/O 错误转为 NTSTATUS：本地临时盘满报告真实空间不足，其余为 I/O 错误。
+fn stage_error_status(error: &io::Error) -> i32 {
+    match error.raw_os_error() {
+        Some(39 | 112) => ntstatus::STATUS_DISK_FULL,
+        Some(1450) => ntstatus::STATUS_INSUFFICIENT_RESOURCES,
+        _ => ntstatus::STATUS_UNEXPECTED_IO_ERROR,
+    }
+}
+
+fn stage_fsp_error(error: io::Error) -> FspError {
+    FspError::NTSTATUS(stage_error_status(&error))
+}
+
+/// 句柄私有缓冲状态。小文件使用内存镜像并逐次同步 PUT；大文件改用 `stage` 指向的本地临时文件，
+/// 写完/Flush/Cleanup 时流式上传。`data` 与 `stage` 互斥，只读未修改句柄两者都为空并按 Range 访问远端。
 pub struct HandleState {
     pub path: String,
     pub node: VirtualNode,
     pub url: Url,
     pub file_info: FileInfo,
-    /// Some 表示该句柄拥有已加载/新建的完整逻辑内容；None 的只读句柄按 Range 直接访问远端。
+    /// Some 表示该句柄在内存中拥有完整逻辑内容；与 `stage` 互斥。只读句柄为 None。
     pub data: Option<Vec<u8>>,
     pub delete_pending: bool,
     pub deleted: bool,
     /// 句柄打开（或新建）开始时刻；目录首次枚举据此判断缓存是否早于本次打开、需要重新校验。
     pub opened_at: Instant,
+    /// 大文件本地暂存；Some 时权威内容在临时文件而非内存，close 时随句柄释放并删除临时文件。
+    stage: Option<StagedFile>,
+    /// 暂存内容是否有尚未成功 PUT 到远端的修改。
+    stage_dirty: bool,
+    /// set_file_size 已明确固定目标长度时为 true：写入覆盖到目标末尾后立即上传并在该写回调返回错误。
+    stage_len_fixed: bool,
+    /// 从偏移 0 起连续已写入的前缀长度；用于判定定长文件是否已全部写入（乱序/稀疏时由 Cleanup 兜底上传）。
+    stage_covered_prefix: u64,
 }
 
 /// 每个打开句柄独立持有缓冲与删除标记；close 消费并释放全部内存，不写全局共享文件缓存。
@@ -706,8 +816,12 @@ impl WebDavFs {
     }
 
     fn record_cleanup_error(&self, error: &VfsError) {
+        self.record_cleanup_status(error.ntstatus());
+    }
+
+    fn record_cleanup_status(&self, status: i32) {
         if let Ok(mut last) = self.last_cleanup_error.lock() {
-            *last = Some(error.ntstatus());
+            *last = Some(status);
         }
     }
 
@@ -740,11 +854,15 @@ impl WebDavFs {
                 delete_pending: false,
                 deleted: false,
                 opened_at,
+                stage: None,
+                stage_dirty: false,
+                stage_len_fixed: false,
+                stage_covered_prefix: 0,
             }),
         }
     }
 
-    /// 写前把远端现有内容完整加载到该句柄的内存镜像（有界）；失败时保持 data=None，不产生半成品。
+    /// 小文件写前把远端现有内容完整加载到该句柄的内存镜像（有界）；失败时保持 data=None，不产生半成品。
     fn ensure_mutable_data(&self, state: &mut HandleState) -> winfsp::Result<()> {
         if state.node.is_dir {
             return Err(FspError::NTSTATUS(ntstatus::STATUS_FILE_IS_A_DIRECTORY));
@@ -766,6 +884,153 @@ impl WebDavFs {
         Ok(())
     }
 
+    /// 准备本地暂存后端：已有内存镜像则写入临时文件；未修改的远端大文件则流式下载完整旧内容到临时文件。
+    /// 任一步失败都保持原 data/元数据不变，不把半成品提交到句柄状态。
+    fn stage_from_current(&self, state: &mut HandleState) -> winfsp::Result<()> {
+        if state.stage.is_some() {
+            return Ok(());
+        }
+        if state.node.is_dir {
+            return Err(FspError::NTSTATUS(ntstatus::STATUS_FILE_IS_A_DIRECTORY));
+        }
+        let mut stage =
+            StagedFile::create().map_err(|error| FspError::NTSTATUS(stage_error_status(&error)))?;
+        let previous_len = state.file_info.file_size;
+        let loaded = if let Some(data) = state.data.as_deref() {
+            if !data.is_empty() {
+                stage
+                    .write_at(0, data)
+                    .map_err(|error| FspError::NTSTATUS(stage_error_status(&error)))?;
+            }
+            data.len() as u64
+        } else if previous_len > 0 {
+            if previous_len > MAX_STAGED_FILE_BYTES {
+                return Err(FspError::NTSTATUS(ntstatus::STATUS_INSUFFICIENT_RESOURCES));
+            }
+            let copied = self
+                .client
+                .get_to_writer(
+                    &state.url,
+                    stage.handle().map_err(stage_fsp_error)?,
+                    MAX_STAGED_FILE_BYTES,
+                )
+                .map_err(|error| FspError::NTSTATUS(VfsError::Dav(error).ntstatus()))?;
+            stage
+                .set_len(copied)
+                .map_err(|error| FspError::NTSTATUS(stage_error_status(&error)))?;
+            copied
+        } else {
+            0
+        };
+        state.stage = Some(stage);
+        state.data = None;
+        state.stage_dirty = false;
+        state.stage_len_fixed = false;
+        state.stage_covered_prefix = 0;
+        state.node.len = loaded;
+        state.file_info.file_size = loaded;
+        if loaded != previous_len {
+            state.file_info.allocation_size = align_up_size(loaded);
+        }
+        Ok(())
+    }
+
+    /// 把暂存内容流式 PUT 一次到远端；成功后仅清除 dirty 标志并更新元数据，失败保留暂存与 dirty 供重试。
+    fn finalize_staged(&self, state: &mut HandleState) -> std::result::Result<(), i32> {
+        if !state.stage_dirty {
+            return Ok(());
+        }
+        let len = state.file_info.file_size;
+        let reader = {
+            let stage = state
+                .stage
+                .as_ref()
+                .ok_or(ntstatus::STATUS_INTERNAL_ERROR)?;
+            stage
+                .new_reader()
+                .map_err(|error| stage_error_status(&error))?
+        };
+        self.client
+            .put_reader(&state.url, reader, len)
+            .map_err(|error| VfsError::Dav(error).ntstatus())?;
+        self.invalidate_after_change(&state.path, false);
+        let now = now_filetime();
+        state.node.len = len;
+        state.node.is_dir = false;
+        state.file_info.file_size = len;
+        state.file_info.allocation_size = align_up_size(len);
+        if state.file_info.creation_time == 0 {
+            state.file_info.creation_time = now;
+        }
+        state.file_info.last_write_time = now;
+        state.file_info.change_time = now;
+        state.stage_dirty = false;
+        Ok(())
+    }
+
+    /// 对暂存文件应用一次写：只修改本地临时文件并更新句柄元数据，不按分块重复上传整文件。
+    fn write_staged(
+        &self,
+        state: &mut HandleState,
+        buffer: &[u8],
+        offset: u64,
+        write_to_eof: bool,
+        constrained_io: bool,
+    ) -> winfsp::Result<u32> {
+        let current_len = state.file_info.file_size;
+        let start = if write_to_eof { current_len } else { offset };
+        let mut take = buffer.len();
+        if constrained_io {
+            if start >= current_len {
+                return Ok(0);
+            }
+            take = usize::try_from((current_len - start).min(buffer.len() as u64))
+                .unwrap_or(buffer.len());
+        }
+        if take == 0 {
+            return Ok(0);
+        }
+        let end = start
+            .checked_add(take as u64)
+            .ok_or(FspError::NTSTATUS(ntstatus::STATUS_INVALID_PARAMETER))?;
+        if end > MAX_STAGED_FILE_BYTES {
+            return Err(FspError::NTSTATUS(ntstatus::STATUS_INSUFFICIENT_RESOURCES));
+        }
+        let new_len = current_len.max(end);
+        {
+            let stage = state
+                .stage
+                .as_mut()
+                .ok_or(FspError::NTSTATUS(ntstatus::STATUS_INTERNAL_ERROR))?;
+            stage
+                .write_at(start, &buffer[..take])
+                .map_err(|error| FspError::NTSTATUS(stage_error_status(&error)))?;
+            stage
+                .set_len(new_len)
+                .map_err(|error| FspError::NTSTATUS(stage_error_status(&error)))?;
+        }
+        let now = now_filetime();
+        state.node.len = new_len;
+        state.file_info.file_size = new_len;
+        state.file_info.allocation_size = align_up_size(new_len);
+        if state.file_info.creation_time == 0 {
+            state.file_info.creation_time = now;
+        }
+        state.file_info.last_write_time = now;
+        state.file_info.change_time = now;
+        state.stage_dirty = true;
+        if start <= state.stage_covered_prefix {
+            state.stage_covered_prefix = state.stage_covered_prefix.max(end);
+        }
+        state.stage_covered_prefix = state.stage_covered_prefix.min(new_len);
+        // 资源管理器先 set_file_size 定长再顺序写入。最后一块补齐到目标长度时立即上传一次，
+        // 让 PUT 失败能由本次 Write 返回给调用方；不等待没有返回值的 Cleanup。
+        if state.stage_len_fixed && state.stage_covered_prefix == new_len {
+            self.finalize_staged(state).map_err(FspError::NTSTATUS)?;
+        }
+        Ok(take as u32)
+    }
+
     /// 将候选完整内容 PUT 到当前 URL；仅当 2xx 成功才把候选内容、大小和写入时间提交到句柄状态。
     fn persist_candidate(&self, state: &mut HandleState, candidate: Vec<u8>) -> winfsp::Result<()> {
         if candidate.len() as u64 > MAX_BUFFER_BYTES {
@@ -781,6 +1046,10 @@ impl WebDavFs {
         state.node.len = len;
         state.node.is_dir = false;
         state.data = Some(candidate);
+        state.stage = None;
+        state.stage_dirty = false;
+        state.stage_len_fixed = false;
+        state.stage_covered_prefix = 0;
         state.file_info.file_size = len;
         state.file_info.allocation_size = align_up_size(len);
         if state.file_info.creation_time == 0 {
@@ -926,7 +1195,7 @@ impl FileSystemContext for WebDavFs {
     }
 
     fn close(&self, _context: VdiskHandle) {
-        // 参数按值传入，离开作用域即释放该句柄的整文件镜像与删除标记；无后台写回线程。
+        // 参数按值传入，离开作用域即释放该句柄的内存镜像、暂存文件（Drop 删除本地临时文件）与删除标记；无后台线程。
     }
 
     fn create(
@@ -984,13 +1253,23 @@ impl FileSystemContext for WebDavFs {
                     delete_pending: false,
                     deleted: false,
                     opened_at,
+                    stage: None,
+                    stage_dirty: false,
+                    stage_len_fixed: false,
+                    stage_covered_prefix: 0,
                 }),
             });
         }
         let allocation = align_up_size(allocation_size);
-        if allocation_size > MAX_BUFFER_BYTES || allocation > MAX_BUFFER_BYTES {
+        if allocation_size > MAX_STAGED_FILE_BYTES {
             return Err(FspError::NTSTATUS(ntstatus::STATUS_INSUFFICIENT_RESOURCES));
         }
+        // 分配提示较大时一开始就使用磁盘暂存，避免先落入内存镜像；提示只是本卷对齐信息，不预先占用磁盘。
+        let stage = if allocation_size > STAGING_THRESHOLD_BYTES {
+            Some(StagedFile::create().map_err(stage_fsp_error)?)
+        } else {
+            None
+        };
         // 立即 PUT 空资源，让“新建空文件”在清理阶段无需网络亦已持久化，并让创建失败在此返回。
         self.client.put(&url, &[]).map_err(VfsError::Dav)?;
         self.invalidate_after_change(&path, true);
@@ -1010,41 +1289,58 @@ impl FileSystemContext for WebDavFs {
                 node,
                 url,
                 file_info: info,
-                data: Some(Vec::new()),
+                data: if stage.is_some() {
+                    None
+                } else {
+                    Some(Vec::new())
+                },
                 delete_pending: false,
                 deleted: false,
                 opened_at,
+                stage,
+                stage_dirty: false,
+                stage_len_fixed: false,
+                stage_covered_prefix: 0,
             }),
         })
     }
 
     fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, flags: u32) {
+        let mut state = match context.lock() {
+            Ok(state) => state,
+            Err(_) => return,
+        };
+        if flags & FSP_CLEANUP_DELETE == 0 {
+            // 资源管理器的大文件复制不调用 Flush，而是写完直接 Cleanup。暂存内容必须在此兜底上传；
+            // Cleanup 无返回值，失败只能记入 last_cleanup_error 供诊断/测试，暂存保留到 close 丢弃。
+            if state.stage_dirty {
+                if let Err(status) = self.finalize_staged(&mut state) {
+                    self.record_cleanup_status(status);
+                }
+            }
+            return;
+        }
         // FSP_CLEANUP_DELETE 是 WinFsp 对本次 Cleanup 的最终删除裁决，不能以 set_delete 设置的
         // delete_pending 为前提：DeleteFile/RemoveDirectory 会先回调 set_delete，但以
         // FILE_DELETE_ON_CLOSE 打开的句柄（例如资源管理器执行“移到回收站”）不会回调 set_delete，
         // 只在 Cleanup 时传递该标志。若仍只看 delete_pending，就会把未执行的删除当成成功关闭，
         // 资源管理器确认后文件仍在、没有任何远端 DELETE。
-        if flags & FSP_CLEANUP_DELETE == 0 {
+        if state.deleted {
             return;
         }
-        let target = match context.lock() {
-            Ok(mut state) if !state.deleted => {
-                state.delete_pending = false;
-                Some((state.url.clone(), state.path.clone()))
-            }
-            _ => None,
-        };
+        state.delete_pending = false;
+        let url = state.url.clone();
+        let path = state.path.clone();
+        // 删除优先于上传：待删除句柄的暂存修改不再提交，远端存在空占位或旧版本时直接 DELETE。
         // WinFsp/Windows 的 Cleanup 不返回 NTSTATUS；失败记入 last_cleanup_error 供诊断，绝不伪报成功到别处。
-        if let Some((url, path)) = target {
-            match self.client.delete(&url) {
-                Ok(()) => {
-                    self.invalidate_after_change(&path, true);
-                    if let Ok(mut state) = context.lock() {
-                        state.deleted = true;
-                    }
-                }
-                Err(error) => self.record_cleanup_error(&VfsError::Dav(error)),
+        match self.client.delete(&url) {
+            Ok(()) => {
+                self.invalidate_after_change(&path, true);
+                state.deleted = true;
+                state.stage = None;
+                state.stage_dirty = false;
             }
+            Err(error) => self.record_cleanup_error(&VfsError::Dav(error)),
         }
     }
 
@@ -1054,9 +1350,13 @@ impl FileSystemContext for WebDavFs {
         file_info: &mut FileInfo,
     ) -> winfsp::Result<()> {
         match context {
-            None => Ok(()), // 所有写入/截断/覆盖均已同步 PUT，卷级无待刷缓存。
+            None => Ok(()), // 卷级无独立缓存；逐句柄的暂存内容由各自 Flush/Cleanup 提交。
             Some(handle) => {
-                let state = handle.lock()?;
+                let mut state = handle.lock()?;
+                if state.stage_dirty {
+                    self.finalize_staged(&mut state)
+                        .map_err(FspError::NTSTATUS)?;
+                }
                 *file_info = state.file_info.clone();
                 Ok(())
             }
@@ -1089,7 +1389,7 @@ impl FileSystemContext for WebDavFs {
         buffer: &mut [u8],
         offset: u64,
     ) -> winfsp::Result<u32> {
-        let state = context.lock()?;
+        let mut state = context.lock()?;
         if state.node.is_dir {
             return Err(FspError::NTSTATUS(ntstatus::STATUS_FILE_IS_A_DIRECTORY));
         }
@@ -1104,6 +1404,21 @@ impl FileSystemContext for WebDavFs {
             let take = (data.len() - start).min(buffer.len());
             buffer[..take].copy_from_slice(&data[start..start + take]);
             return Ok(take as u32);
+        }
+        if state.stage.is_some() {
+            let len = state.file_info.file_size;
+            if offset >= len {
+                return Err(FspError::NTSTATUS(ntstatus::STATUS_END_OF_FILE));
+            }
+            let want =
+                usize::try_from((len - offset).min(buffer.len() as u64)).unwrap_or(buffer.len());
+            state
+                .stage
+                .as_mut()
+                .ok_or(FspError::NTSTATUS(ntstatus::STATUS_INTERNAL_ERROR))?
+                .read_at(offset, &mut buffer[..want])
+                .map_err(stage_fsp_error)?;
+            return Ok(want as u32);
         }
         if offset >= state.file_info.file_size {
             return Err(FspError::NTSTATUS(ntstatus::STATUS_END_OF_FILE));
@@ -1140,8 +1455,40 @@ impl FileSystemContext for WebDavFs {
             *file_info = state.file_info.clone();
             return Ok(0);
         }
+        if state.stage.is_some() {
+            let transferred =
+                self.write_staged(&mut state, buffer, offset, write_to_eof, constrained_io)?;
+            *file_info = state.file_info.clone();
+            return Ok(transferred);
+        }
+        // 预计算本次写入实际覆盖到的末尾，用于在跨过内存阈值前切换为磁盘暂存。
+        let current_len = state
+            .data
+            .as_ref()
+            .map(|data| data.len() as u64)
+            .unwrap_or(state.file_info.file_size);
+        let start = if write_to_eof { current_len } else { offset };
+        let mut take = buffer.len();
+        if constrained_io {
+            if start >= current_len {
+                *file_info = state.file_info.clone();
+                return Ok(0);
+            }
+            take = usize::try_from((current_len - start).min(buffer.len() as u64))
+                .unwrap_or(buffer.len());
+        }
+        let end = start
+            .checked_add(take as u64)
+            .ok_or(FspError::NTSTATUS(ntstatus::STATUS_INVALID_PARAMETER))?;
+        if current_len > STAGING_THRESHOLD_BYTES || end > STAGING_THRESHOLD_BYTES {
+            self.stage_from_current(&mut state)?;
+            let transferred =
+                self.write_staged(&mut state, buffer, offset, write_to_eof, constrained_io)?;
+            *file_info = state.file_info.clone();
+            return Ok(transferred);
+        }
         self.ensure_mutable_data(&mut state)?;
-        // 在副本上应用本次随机写；PUT 失败时丢弃副本，已提交的内存镜像与元数据保持上一次成功状态。
+        // 小文件仍在副本上应用本次随机写；PUT 失败时丢弃副本，已提交的内存镜像与元数据保持上一次成功状态。
         let current = state.data.as_deref().unwrap_or(&[]);
         let (candidate, transferred) =
             apply_write_to_candidate(current, buffer, offset, write_to_eof, constrained_io)
@@ -1169,16 +1516,15 @@ impl FileSystemContext for WebDavFs {
         if state.node.is_dir {
             return Err(FspError::NTSTATUS(ntstatus::STATUS_FILE_IS_A_DIRECTORY));
         }
+        // 分配大小只是本卷对齐提示，overwrite 把内容置空，不需要为该提示预留内存或磁盘。
         let requested_alloc = align_up_size(allocation_size);
-        if allocation_size > MAX_BUFFER_BYTES || requested_alloc > MAX_BUFFER_BYTES {
-            return Err(FspError::NTSTATUS(ntstatus::STATUS_INSUFFICIENT_RESOURCES));
-        }
         let attrs = if replace_file_attributes {
             normalize_file_attributes(file_attributes, false)
         } else {
             normalize_file_attributes(state.file_info.file_attributes | file_attributes, false)
         };
         // Overwrite 将逻辑长度置 0（分配大小只是本卷对齐提示，不预先分配/伪报服务端容量）。
+        // persist_candidate 成功后会丢弃旧暂存并回到内存镜像，失败则保留旧状态不变。
         self.persist_candidate(&mut state, Vec::new())?;
         state.file_info.file_attributes = attrs;
         state.file_info.allocation_size = requested_alloc;
@@ -1206,20 +1552,58 @@ impl FileSystemContext for WebDavFs {
             *file_info = state.file_info.clone();
             return Ok(());
         }
-        if new_size > MAX_BUFFER_BYTES {
+        if new_size > MAX_STAGED_FILE_BYTES {
             return Err(FspError::NTSTATUS(ntstatus::STATUS_INSUFFICIENT_RESOURCES));
         }
-        let current = state
-            .data
-            .as_ref()
-            .map(|data| data.len() as u64)
-            .unwrap_or(state.file_info.file_size);
+        let current = if state.stage.is_some() {
+            state.file_info.file_size
+        } else {
+            state
+                .data
+                .as_ref()
+                .map(|data| data.len() as u64)
+                .unwrap_or(state.file_info.file_size)
+        };
         if new_size != current {
-            self.ensure_mutable_data(&mut state)?;
-            let mut candidate = state.data.as_ref().cloned().unwrap_or_default();
-            // 仅真实设置 EOF：truncate 缩短，或向文件尾补零扩展；随后整体 PUT，保持远端与内存一致。
-            candidate.resize(new_size as usize, 0);
-            self.persist_candidate(&mut state, candidate)?;
+            // 未修改的远端大文件截为空：直接 PUT 空内容即可，无需先下载整个旧文件。
+            if state.stage.is_none() && state.data.is_none() && new_size == 0 {
+                self.persist_candidate(&mut state, Vec::new())?;
+            } else if state.stage.is_some()
+                || current > STAGING_THRESHOLD_BYTES
+                || new_size > STAGING_THRESHOLD_BYTES
+            {
+                self.stage_from_current(&mut state)?;
+                {
+                    let stage = state
+                        .stage
+                        .as_mut()
+                        .ok_or(FspError::NTSTATUS(ntstatus::STATUS_INTERNAL_ERROR))?;
+                    stage.set_len(new_size).map_err(stage_fsp_error)?;
+                }
+                let now = now_filetime();
+                state.node.len = new_size;
+                state.file_info.file_size = new_size;
+                state.file_info.allocation_size = align_up_size(new_size);
+                if state.file_info.creation_time == 0 {
+                    state.file_info.creation_time = now;
+                }
+                state.file_info.last_write_time = now;
+                state.file_info.change_time = now;
+                state.stage_dirty = true;
+                state.stage_len_fixed = true;
+                state.stage_covered_prefix = state.stage_covered_prefix.min(new_size);
+                // 缩短时若保留下来的前缀已全部写过（例如截为 0），无需等待后续写入，立即流式 PUT。
+                if state.stage_covered_prefix == new_size {
+                    self.finalize_staged(&mut state)
+                        .map_err(FspError::NTSTATUS)?;
+                }
+            } else {
+                self.ensure_mutable_data(&mut state)?;
+                let mut candidate = state.data.as_ref().cloned().unwrap_or_default();
+                // 小文件仍整体 PUT：truncate 缩短，或向文件尾补零扩展。
+                candidate.resize(new_size as usize, 0);
+                self.persist_candidate(&mut state, candidate)?;
+            }
         }
         *file_info = state.file_info.clone();
         Ok(())
@@ -1808,6 +2192,10 @@ mod tests {
                 delete_pending: false,
                 deleted: false,
                 opened_at: Instant::now(),
+                stage: None,
+                stage_dirty: false,
+                stage_len_fixed: false,
+                stage_covered_prefix: 0,
             }),
         };
 
@@ -1877,6 +2265,10 @@ mod tests {
                 delete_pending: false,
                 deleted: false,
                 opened_at: Instant::now(),
+                stage: None,
+                stage_dirty: false,
+                stage_len_fixed: false,
+                stage_covered_prefix: 0,
             }),
         };
         fs.set_file_size(&lazy, 65536, true, &mut out).unwrap();
@@ -1919,6 +2311,8 @@ mod tests {
         requests: Arc<Mutex<Vec<(String, String)>>>,
         stop: Arc<AtomicBool>,
         delay_ms: Arc<AtomicU64>,
+        /// 接下来多少次 PUT 返回 507（验证大文件最终上传失败可回传且暂存保留）。
+        put_failures: Arc<AtomicU64>,
         accept_thread: Option<std::thread::JoinHandle<()>>,
     }
 
@@ -1930,6 +2324,8 @@ mod tests {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let delay_ms = Arc::new(AtomicU64::new(0));
+            let put_failures = Arc::new(AtomicU64::new(0));
+            let worker_put_failures = Arc::clone(&put_failures);
             let worker_requests = Arc::clone(&requests);
             let worker_stop = Arc::clone(&stop);
             let worker_delay = Arc::clone(&delay_ms);
@@ -1940,8 +2336,9 @@ mod tests {
                             let requests = Arc::clone(&worker_requests);
                             let stop = Arc::clone(&worker_stop);
                             let delay = Arc::clone(&worker_delay);
+                            let put_failures = Arc::clone(&worker_put_failures);
                             std::thread::spawn(move || {
-                                serve_mock_dav(stream, requests, stop, delay)
+                                serve_mock_dav(stream, requests, stop, delay, put_failures)
                             });
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1956,8 +2353,13 @@ mod tests {
                 requests,
                 stop,
                 delay_ms,
+                put_failures,
                 accept_thread: Some(accept_thread),
             }
+        }
+
+        fn fail_next_put(&self) {
+            self.put_failures.store(1, Ordering::SeqCst);
         }
 
         fn set_delay_ms(&self, ms: u64) {
@@ -2042,6 +2444,7 @@ mod tests {
         requests: Arc<Mutex<Vec<(String, String)>>>,
         stop: Arc<AtomicBool>,
         delay_ms: Arc<AtomicU64>,
+        put_failures: Arc<AtomicU64>,
     ) {
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
@@ -2128,8 +2531,13 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(delay));
                 }
             }
+            let fail_put = method == "PUT"
+                && put_failures
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok();
             let (status, content_type, response_body): (&str, &str, Vec<u8>) = match method.as_str()
             {
+                "PUT" if fail_put => ("507 Insufficient Storage", "text/plain", Vec::new()),
                 "PROPFIND" => match mock_listing(&target) {
                     Some(xml) => (
                         "207 Multi-Status",
@@ -2343,6 +2751,10 @@ mod tests {
                 delete_pending: false,
                 deleted: false,
                 opened_at: Instant::now(),
+                stage: None,
+                stage_dirty: false,
+                stage_len_fixed: false,
+                stage_covered_prefix: 0,
             }),
         };
         let mut after = FileInfo::default();
@@ -2448,5 +2860,220 @@ mod tests {
         assert_eq!(server.count("DELETE", "/dav/sub/"), 1);
         assert_eq!(fs.take_last_cleanup_error(), None);
         assert!(folder.state.lock().unwrap().deleted);
+    }
+
+    fn new_empty_writable_handle(fs: &WebDavFs, path: &str) -> VdiskHandle {
+        let name = path.rsplit('/').next().unwrap().to_owned();
+        let info = synthetic_file_info(path, FILE_ATTRIBUTE_ARCHIVE, now_filetime(), 0);
+        let node = VirtualNode {
+            name,
+            is_dir: false,
+            len: 0,
+            modified: String::new(),
+            href: String::new(),
+        };
+        let url = remote_url(fs.client.base_url(), path, false).unwrap();
+        VdiskHandle {
+            state: Mutex::new(HandleState {
+                path: path.to_owned(),
+                node,
+                url,
+                file_info: info,
+                data: Some(Vec::new()),
+                delete_pending: false,
+                deleted: false,
+                opened_at: Instant::now(),
+                stage: None,
+                stage_dirty: false,
+                stage_len_fixed: false,
+                stage_covered_prefix: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn staged_file_roundtrip_sparse_reads_and_drop_removes_temp_file() {
+        let mut stage = StagedFile::create().unwrap();
+        let path = stage.path.clone();
+        assert!(path.exists(), "暂存文件应创建在本地临时目录");
+        stage.write_at(0, b"hello").unwrap();
+        let total = 2 * 1024 * 1024u64;
+        stage.set_len(total).unwrap();
+        stage.write_at(total - 4, b"tail").unwrap();
+        assert_eq!(stage.new_reader().unwrap().metadata().unwrap().len(), total);
+        let mut head = [0u8; 5];
+        stage.read_at(0, &mut head).unwrap();
+        assert_eq!(&head, b"hello");
+        let mut tail = [0u8; 4];
+        stage.read_at(total - 4, &mut tail).unwrap();
+        assert_eq!(&tail, b"tail");
+        let mut zero = [0xFFu8; 8];
+        stage.read_at(1024 * 1024, &mut zero).unwrap();
+        assert_eq!(zero, [0u8; 8], "扩展区域未写入处应为零");
+        drop(stage);
+        assert!(!path.exists(), "句柄关闭必须删除本地暂存文件");
+    }
+
+    #[test]
+    fn large_fixed_size_upload_puts_once_on_last_chunk_and_reads_local_stage() {
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::from_secs(60));
+        let handle = new_empty_writable_handle(&fs, "/big.bin");
+        let chunk_len = STAGING_THRESHOLD_BYTES;
+        let tail_len = 12_345usize;
+        let total = chunk_len + 4096 + tail_len as u64; // > 1 MiB，覆盖 3 块写入
+        let mut out = FileInfo::default();
+
+        fs.set_file_size(&handle, total, false, &mut out).unwrap();
+        assert_eq!(out.file_size, total);
+        assert_eq!(server.count("PUT", "/dav/big.bin"), 0, "set EOF 只写暂存");
+        {
+            let state = handle.state.lock().unwrap();
+            assert!(state.stage.is_some());
+            assert!(state.data.is_none());
+            assert!(state.stage_dirty && state.stage_len_fixed);
+        }
+
+        let first = vec![b'A'; chunk_len as usize];
+        assert_eq!(
+            fs.write(&handle, &first, 0, false, false, &mut out)
+                .unwrap() as u64,
+            chunk_len
+        );
+        assert_eq!(server.count("PUT", "/dav/big.bin"), 0);
+        assert_eq!(
+            fs.write(&handle, &[b'B'; 4096], chunk_len, false, false, &mut out)
+                .unwrap(),
+            4096
+        );
+        assert_eq!(server.count("PUT", "/dav/big.bin"), 0);
+        let tail = vec![b'C'; tail_len];
+        let tail_offset = chunk_len + 4096;
+        assert_eq!(
+            fs.write(&handle, &tail, tail_offset, false, false, &mut out)
+                .unwrap() as usize,
+            tail_len
+        );
+        // 最后一块补齐定长目标：立即流式 PUT 一次，而不是每个 4KiB/1MiB 分块都整包重传。
+        assert_eq!(server.count("PUT", "/dav/big.bin"), 1);
+        assert_eq!(out.file_size, total);
+        {
+            let state = handle.state.lock().unwrap();
+            assert!(state.stage.is_some() && !state.stage_dirty);
+            assert_eq!(state.stage_covered_prefix, total);
+            assert_eq!(state.file_info.file_size, total);
+        }
+
+        // 上传成功后到 Cleanup 不再重复 PUT；未显式 Flush 的资源管理器复制也在此前已经持久化。
+        fs.cleanup(&handle, None, 0x20);
+        assert_eq!(server.count("PUT", "/dav/big.bin"), 1);
+        assert_eq!(fs.take_last_cleanup_error(), None);
+
+        // 打开期间读回由本地暂存提供，头部、尾部与零扩展保持一致。
+        let mut head = vec![0u8; 64];
+        assert_eq!(fs.read(&handle, &mut head, 0).unwrap(), 64);
+        assert!(head.iter().all(|b| *b == b'A'));
+        let mut got_tail = vec![0u8; tail_len];
+        assert_eq!(
+            fs.read(&handle, &mut got_tail, tail_offset).unwrap() as usize,
+            tail_len
+        );
+        assert_eq!(got_tail, tail);
+        let mut got_mid = vec![0u8; 4096];
+        assert_eq!(fs.read(&handle, &mut got_mid, chunk_len).unwrap(), 4096);
+        assert!(got_mid.iter().all(|b| *b == b'B'));
+    }
+
+    #[test]
+    fn staged_dynamic_growth_uploads_on_explicit_flush_and_cleanup_fallback() {
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::from_secs(60));
+        let size = (STAGING_THRESHOLD_BYTES + 4096) as usize;
+        let payload = vec![b'Z'; size];
+        let mut out = FileInfo::default();
+
+        // 未先定长、直接写入超过阈值：切换为暂存并继续增长，不在每个分块同步 PUT。
+        let handle = new_empty_writable_handle(&fs, "/grow.bin");
+        assert_eq!(
+            fs.write(&handle, &payload, 0, false, false, &mut out)
+                .unwrap() as usize,
+            size
+        );
+        assert_eq!(out.file_size, size as u64);
+        assert_eq!(server.count("PUT", "/dav/grow.bin"), 0);
+        fs.flush(Some(&handle), &mut out).unwrap();
+        assert_eq!(server.count("PUT", "/dav/grow.bin"), 1);
+        assert!(!handle.state.lock().unwrap().stage_dirty);
+        // Flush 后再次改写：脏标记恢复，下一次 Flush 再次流式提交成功。
+        assert_eq!(
+            fs.write(&handle, b"HEAD", 100, false, false, &mut out)
+                .unwrap(),
+            4
+        );
+        assert_eq!(server.count("PUT", "/dav/grow.bin"), 1);
+        assert!(handle.state.lock().unwrap().stage_dirty);
+        fs.flush(Some(&handle), &mut out).unwrap();
+        assert_eq!(server.count("PUT", "/dav/grow.bin"), 2);
+        let mut got = vec![0u8; 4];
+        fs.read(&handle, &mut got, 100).unwrap();
+        assert_eq!(&got, b"HEAD");
+
+        // 未先定长、动态增长后既没有 Flush 也没有后续写入：由 Cleanup 兜底提交暂存。
+        let fallback = new_empty_writable_handle(&fs, "/fallback.bin");
+        fs.write(&fallback, &payload, 0, false, false, &mut out)
+            .unwrap();
+        assert_eq!(server.count("PUT", "/dav/fallback.bin"), 0);
+        fs.cleanup(&fallback, None, 0x32);
+        assert_eq!(server.count("PUT", "/dav/fallback.bin"), 1);
+        assert_eq!(fs.take_last_cleanup_error(), None);
+        assert!(!fallback.state.lock().unwrap().stage_dirty);
+        assert_eq!(out.file_size, size as u64);
+    }
+
+    #[test]
+    fn staged_upload_failure_is_returned_to_writer_and_can_be_retried() {
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::from_secs(60));
+        let tail_len = 5usize;
+        let total = STAGING_THRESHOLD_BYTES + tail_len as u64;
+        let first = vec![b'Q'; STAGING_THRESHOLD_BYTES as usize];
+        let mut out = FileInfo::default();
+        let handle = new_empty_writable_handle(&fs, "/fail.bin");
+        fs.set_file_size(&handle, total, false, &mut out).unwrap();
+        fs.write(&handle, &first, 0, false, false, &mut out)
+            .unwrap();
+        assert_eq!(server.count("PUT", "/dav/fail.bin"), 0);
+
+        // 服务端在最后一块触发 PUT 时返回 507：错误必须由本次 Write 返回，暂存与脏状态保留。
+        server.fail_next_put();
+        let error = fs
+            .write(
+                &handle,
+                b"tail!",
+                STAGING_THRESHOLD_BYTES,
+                false,
+                false,
+                &mut out,
+            )
+            .unwrap_err();
+        match error {
+            FspError::NTSTATUS(status) => assert_eq!(status, ntstatus::STATUS_DISK_FULL),
+            other => panic!("unexpected write error: {other:?}"),
+        }
+        assert_eq!(server.count("PUT", "/dav/fail.bin"), 1);
+        {
+            let state = handle.state.lock().unwrap();
+            assert!(state.stage.is_some() && state.stage_dirty);
+            assert_eq!(state.file_info.file_size, total);
+        }
+
+        // 暂存内容仍在，后续 Flush 重试成功；最终内容正确且不残留 Cleanup 错误。
+        fs.flush(Some(&handle), &mut out).unwrap();
+        assert_eq!(server.count("PUT", "/dav/fail.bin"), 2);
+        assert!(!handle.state.lock().unwrap().stage_dirty);
+        let mut got = vec![0u8; tail_len];
+        fs.read(&handle, &mut got, STAGING_THRESHOLD_BYTES).unwrap();
+        assert_eq!(&got, b"tail!");
+        assert_eq!(fs.take_last_cleanup_error(), None);
     }
 }

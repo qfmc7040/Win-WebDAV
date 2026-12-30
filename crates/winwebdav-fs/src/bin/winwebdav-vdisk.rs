@@ -1,4 +1,4 @@
-//! winwebdav-vdisk：WinFsp 虚拟盘独立验证入口（t3/t4 自测，不随产品安装包分发）；原型支持写入但限制见 vfs::MAX_BUFFER_BYTES。
+//! winwebdav-vdisk：WinFsp 虚拟盘独立验证入口（t3/t4 自测，不随产品安装包分发）；小文件走内存镜像，大文件由 vfs 磁盘暂存并流式上传。
 //! 密码只能来自命名环境变量或标准输入；不进入 argv、stdout、stderr 或 Debug 输出。
 use std::io::{self, Write};
 use std::process::ExitCode;

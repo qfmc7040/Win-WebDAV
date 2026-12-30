@@ -3,7 +3,7 @@
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderName, AUTHORIZATION, CONTENT_RANGE, RANGE};
 use reqwest::Method;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::time::Duration;
 use url::Url;
 
@@ -45,6 +45,15 @@ impl std::fmt::Display for DavError {
 }
 impl std::error::Error for DavError {}
 pub type Result<T> = std::result::Result<T, DavError>;
+
+/// 流式上传的总超时：保留原 45 秒基础时间，并按至少 64 KiB/s 的有效进度放宽；额外等待最多 6 小时。
+fn upload_timeout(len: u64) -> Duration {
+    const BASE_SECS: u64 = 45;
+    const MIN_RATE_BYTES_PER_SEC: u64 = 64 * 1024;
+    const MAX_EXTRA_SECS: u64 = 6 * 60 * 60;
+    let extra = (len / MIN_RATE_BYTES_PER_SEC).min(MAX_EXTRA_SECS);
+    Duration::from_secs(BASE_SECS + extra)
+}
 
 pub struct DavClient {
     base: Url,
@@ -133,6 +142,28 @@ impl DavClient {
         let resp = self
             .request(Method::PUT, url)
             .body(bytes.to_vec())
+            .send()
+            .map_err(|e| DavError::Io(e.to_string()))?;
+        let status = resp.status().as_u16();
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(DavError::Status(status))
+        }
+    }
+    /// 流式上传已知长度的内容（PUT + Content-Length），不在客户端聚合整个请求体。
+    /// 供大文件从本地暂存文件直接读取发送；超时按长度放宽，避免慢速链路在整包上传中途被固定 45 秒截断。
+    pub fn put_reader<R: Read + Send + 'static>(
+        &self,
+        url: &Url,
+        reader: R,
+        len: u64,
+    ) -> Result<()> {
+        let timeout = upload_timeout(len);
+        let resp = self
+            .request(Method::PUT, url)
+            .timeout(timeout)
+            .body(reqwest::blocking::Body::sized(reader, len))
             .send()
             .map_err(|e| DavError::Io(e.to_string()))?;
         let status = resp.status().as_u16();
@@ -258,6 +289,24 @@ impl DavClient {
             return Err(DavError::TooLarge);
         }
         Ok(buf)
+    }
+    /// 将完整资源流式写入调用方提供的 writer，不把文件内容聚合到内存。
+    /// 超过 max 字节即停止并返回 TooLarge；仅用于需要读取旧内容再改写的大文件暂存。
+    pub fn get_to_writer<W: Write>(&self, url: &Url, writer: &mut W, max: u64) -> Result<u64> {
+        let resp = self.get_follow(url, None)?;
+        let status = resp.status().as_u16();
+        if status != 200 && status != 206 {
+            return Err(DavError::Status(status));
+        }
+        if resp.content_length().is_some_and(|len| len > max) {
+            return Err(DavError::TooLarge);
+        }
+        let copied = std::io::copy(&mut resp.take(max.saturating_add(1)), writer)
+            .map_err(|e| DavError::Io(e.to_string()))?;
+        if copied > max {
+            return Err(DavError::TooLarge);
+        }
+        Ok(copied)
     }
     /// 有界范围读取。
     /// - 206：严格校验 Content-Range 的 bytes 单位、数字、起点==offset、end 不超请求上界、total>end；
