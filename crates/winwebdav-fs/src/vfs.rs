@@ -243,6 +243,11 @@ const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FSP_CLEANUP_DELETE: u32 = 0x1;
 /// 单个打开写入句柄的本地整文件镜像上限；超过时在任何修改/网络调用前返回 STATUS_INSUFFICIENT_RESOURCES。
 pub const MAX_BUFFER_BYTES: u64 = 32 * 1024 * 1024;
+/// 服务端未提供有效配额时，仅向 WinFsp/Windows 卷信息报告的兼容空间（1 PiB）。
+/// 资源管理器在复制/上传前用卷可用空间做预检，0 会被误判为磁盘已满而拒绝写入；
+/// 该值只是让系统复制流程放行的客户端兼容上限，不是网盘容量。
+/// `CapacityReport` 保持 `Unknown`，GUI、CLI 与托盘不会展示这个数字。
+pub const UNKNOWN_QUOTA_COMPAT_SPACE_BYTES: u64 = 1 << 50;
 const FILETIME_UNIX_EPOCH: i128 = 116_444_736_000_000_000;
 const TICKS_PER_SECOND: i128 = 10_000_000;
 /// 目录元数据缓存的有效期。新打开的目录句柄在首次枚举时仍会按句柄打开时间重新校验，
@@ -1014,11 +1019,16 @@ impl FileSystemContext for WebDavFs {
     }
 
     fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, flags: u32) {
+        // FSP_CLEANUP_DELETE 是 WinFsp 对本次 Cleanup 的最终删除裁决，不能以 set_delete 设置的
+        // delete_pending 为前提：DeleteFile/RemoveDirectory 会先回调 set_delete，但以
+        // FILE_DELETE_ON_CLOSE 打开的句柄（例如资源管理器执行“移到回收站”）不会回调 set_delete，
+        // 只在 Cleanup 时传递该标志。若仍只看 delete_pending，就会把未执行的删除当成成功关闭，
+        // 资源管理器确认后文件仍在、没有任何远端 DELETE。
         if flags & FSP_CLEANUP_DELETE == 0 {
             return;
         }
         let target = match context.lock() {
-            Ok(mut state) if state.delete_pending && !state.deleted => {
+            Ok(mut state) if !state.deleted => {
                 state.delete_pending = false;
                 Some((state.url.clone(), state.path.clone()))
             }
@@ -1306,23 +1316,27 @@ impl FileSystemContext for WebDavFs {
     fn get_volume_info(&self, out_volume_info: &mut VolumeInfo) -> winfsp::Result<()> {
         let report = self.capacity_report()?;
         out_volume_info.set_volume_label("WinWebDAV");
-        match report {
-            CapacityReport::Known {
-                total_bytes,
-                free_bytes,
-                ..
-            } => {
-                out_volume_info.total_size = total_bytes;
-                out_volume_info.free_size = free_bytes;
-            }
-            CapacityReport::Unknown { .. } => {
-                // WinFsp 的 VolumeInfo 没有“未知”布尔位。2A 约定以 0/0 作为不可用哨兵；
-                // 绝不读取本地盘或填入猜测容量。真实状态由 capacity_report()/上层文案给出。
-                out_volume_info.total_size = 0;
-                out_volume_info.free_size = 0;
-            }
-        }
+        let (total_size, free_size) = volume_space_for_report(report);
+        out_volume_info.total_size = total_size;
+        out_volume_info.free_size = free_size;
         Ok(())
+    }
+}
+
+/// 把对用户如实报告的容量映射为 WinFsp 卷信息。
+/// Known 原样回报服务端配额；Unknown 不伪装成配额，只在卷信息层给出非零兼容写预算，
+/// 否则资源管理器会因可用空间为 0 在复制前直接拒绝上传。
+fn volume_space_for_report(report: CapacityReport) -> (u64, u64) {
+    match report {
+        CapacityReport::Known {
+            total_bytes,
+            free_bytes,
+            ..
+        } => (total_bytes, free_bytes),
+        CapacityReport::Unknown { .. } => (
+            UNKNOWN_QUOTA_COMPAT_SPACE_BYTES,
+            UNKNOWN_QUOTA_COMPAT_SPACE_BYTES,
+        ),
     }
 }
 pub fn create_host(client: Arc<DavClient>) -> Result<FileSystemHost<WebDavFs>, u32> {
@@ -1633,6 +1647,45 @@ mod tests {
             }
         );
         assert_eq!(report.display_text(), "容量未知（服务端未提供配额）");
+    }
+
+    #[test]
+    fn volume_info_unknown_quota_reports_nonzero_compat_space_only_to_windows() {
+        // 回归：服务端不提供配额时，Win32 GetDiskFreeSpaceEx/资源管理器复制预检读取的是卷信息。
+        // 卷信息必须给出非零可写预算，但面向用户的 CapacityReport 仍是真实的“未知”。
+        let compat = UNKNOWN_QUOTA_COMPAT_SPACE_BYTES;
+        assert_eq!(compat, 1 << 50);
+        assert!(compat >= MAX_BUFFER_BYTES);
+        assert!(i64::try_from(compat).is_ok());
+        for reason in [
+            CapacityUnknownReason::NotProvided,
+            CapacityUnknownReason::Incomplete,
+            CapacityUnknownReason::Invalid,
+        ] {
+            let report = CapacityReport::Unknown { reason };
+            assert!(!report.is_known());
+            assert_eq!(report.display_text(), "容量未知（服务端未提供配额）");
+            let (total, free) = volume_space_for_report(report);
+            assert_eq!(total, UNKNOWN_QUOTA_COMPAT_SPACE_BYTES);
+            assert_eq!(free, UNKNOWN_QUOTA_COMPAT_SPACE_BYTES);
+            assert!(free > 0, "Explorer 会把 0 可用空间误判为磁盘已满");
+        }
+    }
+
+    #[test]
+    fn volume_info_known_quota_is_reported_exactly_including_zero_free() {
+        let known = CapacityReport::Known {
+            total_bytes: 4096,
+            free_bytes: 0,
+            used_bytes: 4096,
+        };
+        assert_eq!(volume_space_for_report(known), (4096, 0));
+        let known_with_free = CapacityReport::Known {
+            total_bytes: 1000,
+            free_bytes: 600,
+            used_bytes: 400,
+        };
+        assert_eq!(volume_space_for_report(known_with_free), (1000, 600));
     }
 
     #[test]
@@ -2354,5 +2407,46 @@ mod tests {
             2,
             "删除文件不应清空无关子目录缓存"
         );
+    }
+
+    #[test]
+    fn cleanup_delete_flag_deletes_without_set_delete_and_never_touches_plain_close() {
+        // 回归：资源管理器“移到回收站”等 FILE_DELETE_ON_CLOSE 路径不会回调 set_delete，
+        // WinFsp 只在 Cleanup 传 FSP_CLEANUP_DELETE。删除必须以 Cleanup 标志为准，
+        // 否则会返回成功却没有发出远端 DELETE。
+        let server = MockDav::start();
+        let fs = mock_fs(&server, Duration::from_secs(60));
+        let _ = fs.stat("/a.txt").unwrap();
+        assert_eq!(server.propfinds("/dav/"), 1);
+
+        // 普通关闭只带时间类清理标志，不删除任何资源。
+        let plain = fs.open_handle("/b.txt", FILE_NON_DIRECTORY_FILE).unwrap();
+        fs.cleanup(&plain, None, 0x20);
+        assert_eq!(server.count("DELETE", "/dav/b.txt"), 0);
+        assert!(!plain.state.lock().unwrap().deleted);
+
+        let victim = fs.open_handle("/a.txt", FILE_NON_DIRECTORY_FILE).unwrap();
+        assert!(
+            !victim.state.lock().unwrap().delete_pending,
+            "FILE_DELETE_ON_CLOSE 不经过 set_delete，打开时不带 delete_pending"
+        );
+        fs.cleanup(&victim, None, FSP_CLEANUP_DELETE | 0x20);
+        assert_eq!(server.count("DELETE", "/dav/a.txt"), 1);
+        assert_eq!(fs.take_last_cleanup_error(), None);
+        assert!(victim.state.lock().unwrap().deleted);
+        let _ = fs.stat("/a.txt").unwrap();
+        assert_eq!(
+            server.propfinds("/dav/"),
+            2,
+            "按 Cleanup 标志删除后必须失效目录缓存"
+        );
+
+        // 目录同样按 Cleanup 标志删除；不因 delete_pending=false 而静默跳过。
+        let folder = fs.open_handle("/sub", FILE_DIRECTORY_FILE).unwrap();
+        assert!(!folder.state.lock().unwrap().delete_pending);
+        fs.cleanup(&folder, None, FSP_CLEANUP_DELETE);
+        assert_eq!(server.count("DELETE", "/dav/sub/"), 1);
+        assert_eq!(fs.take_last_cleanup_error(), None);
+        assert!(folder.state.lock().unwrap().deleted);
     }
 }

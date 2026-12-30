@@ -27,7 +27,8 @@ Native Win32 desktop app · Written in Rust · In-app WinFsp 2.2 virtual disk by
 
 - **Four native pages**: connect to WebDAV from Home; inspect drive letters, ownership, and real capacity on Mount and open a drive in Explorer; manage preferences in Settings; read licenses and third-party notices offline on About.
 - **Two explicit mount modes**: the in-app WinFsp virtual disk (default) or WebClient compatibility mode.
-- **Honest capacity reporting**: when the server returns a valid quota, WinWebDAV shows total / used / free. When it cannot be determined, it says “Capacity unknown” instead of substituting local disk capacity or placeholder values.
+- **Explorer delete behavior**: choosing “Move to Recycle Bin” from the context menu (or pressing Delete) on the WinFsp drive permanently deletes the file or folder from the WebDAV server via DELETE. It is not kept in the Windows local Recycle Bin and cannot be restored from it; whether the server keeps its own copy depends on the service.
+- **Honest capacity reporting and upload compatibility**: when the server returns a valid quota, WinWebDAV shows total / used / free. When it cannot be determined, the app says “Capacity unknown” and never substitutes local disk capacity. So that Windows Explorer can copy and upload normally, the volume reports a fixed compatibility allowance to the OS; it is only a client-side gate, not the real cloud quota.
 - **Tray resident**: left-click opens the main window; right-click opens a context menu for startup, display language, and close behavior.
 - **Single-instance reuse**: each Windows logon session keeps one GUI main instance. Double-clicking the shortcut while the app is already running only shows, restores, and foregrounds the existing process's main window instead of creating a second resident process. A repeated <code>--minimized-to-tray</code> launch exits silently without revealing a window hidden in the tray.
 - **Close policy**: ask every time, minimize to tray, or close directly. Direct close and tray Exit safely unmount drives owned by this instance first.
@@ -191,7 +192,7 @@ cargo build --workspace --release --locked --offline
 | --- | --- |
 | WinFsp is unavailable | Install official WinFsp 2.2, or explicitly choose WebClient compatibility mode under Settings → Default mount mode. There is no silent fallback. |
 | Drive in use / no free letter | Choose another letter from D: to Z: on Home, or release the occupied letter. |
-| Mount succeeds but capacity is unknown | The server did not return a complete, valid quota. Explorer may hide the capacity bar or show 0 bytes; that is not the real capacity. |
+| Mount succeeds but capacity is unknown | The server did not return a complete, valid quota; the app status, tray, and CLI still report “Capacity unknown”. To let Explorer copy and upload normally, Windows volume information reports a fixed compatibility allowance (1 PiB total/free). Explorer's capacity bar or numbers therefore do not represent the real cloud quota; actual available space depends on the server. |
 | Unmount or safe exit fails | Close files or programs using the drive and retry. The app keeps the window, tray icon, and records instead of pretending to succeed. |
 | Tray icon is missing | Check whether Windows hides or disables it in the notification area. The app re-adds it automatically after Explorer restarts. |
 | <code>ui.json</code> is reported invalid | Defaults apply for this session. Choose a preference again in Settings or use “Ask every time when closing” in the tray menu to atomically save a valid file. |

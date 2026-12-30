@@ -126,7 +126,7 @@
     "mode.table.webclient": "WebClient compat. mode",
     "mode.table.winfsp": "In-app WinFsp disk",
     "msg.capacity.sentence": "{capacity}.",
-    "msg.connect.capacity_unknown_hint": "Note: when capacity is unknown, Explorer may hide the capacity bar or show 0 bytes. That is not the real cloud capacity; this app never substitutes local disk capacity or placeholder values.",
+    "msg.connect.capacity_unknown_hint": "Note: when capacity is unknown, Windows volume information shows a fixed compatibility allowance (about 1 PiB) so Explorer can copy and upload normally. It is not the real cloud capacity; this app's status and tray still report “Capacity unknown”, and actual available space depends on the server.",
     "msg.connect.failed": "Connection failed: {error}",
     "msg.connect.forget_failed": "Mounted, but clearing the previously saved password failed: {error}.",
     "msg.connect.forgot_old_password": "Mounted and, as configured, cleared the password previously saved in the selected profile.",

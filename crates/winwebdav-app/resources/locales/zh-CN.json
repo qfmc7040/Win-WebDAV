@@ -126,7 +126,7 @@
     "mode.table.webclient": "WebClient 兼容模式",
     "mode.table.winfsp": "应用内虚拟盘（WinFsp）",
     "msg.capacity.sentence": "{capacity}。",
-    "msg.connect.capacity_unknown_hint": "提示：容量未知时资源管理器可能不显示容量条或显示 0 字节，那不是网盘真实容量；本应用不会用本地盘容量或占位值冒充。",
+    "msg.connect.capacity_unknown_hint": "提示：容量未知时，为让资源管理器正常复制和上传，系统卷信息会显示固定的兼容占位空间（约 1 PiB），它不是网盘真实容量；本应用状态与托盘仍显示“容量未知”，实际可用空间以服务端为准。",
     "msg.connect.failed": "连接失败：{error}",
     "msg.connect.forget_failed": "已挂载，但清除此前保存的密码失败：{error}。",
     "msg.connect.forgot_old_password": "已挂载，并按当前设置清除了所选配置之前保存的密码。",

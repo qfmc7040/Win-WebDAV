@@ -1090,19 +1090,22 @@ mod tests {
             update.text
         );
         assert!(
-            update
-                .text
-                .contains("资源管理器可能不显示容量条或显示 0 字节"),
+            update.text.contains("为让资源管理器正常复制和上传"),
             "{}",
             update.text
         );
         assert!(
-            update.text.contains("那不是网盘真实容量"),
+            update.text.contains("固定的兼容占位空间（约 1 PiB）"),
             "{}",
             update.text
         );
         assert!(
-            update.text.contains("不会用本地盘容量或占位值冒充"),
+            update.text.contains("它不是网盘真实容量"),
+            "{}",
+            update.text
+        );
+        assert!(
+            update.text.contains("实际可用空间以服务端为准"),
             "{}",
             update.text
         );
