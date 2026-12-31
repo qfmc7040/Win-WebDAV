@@ -334,6 +334,13 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         IDC_STATUS_EDIT, layout.status_edit, None);
     let details_btn = button(i18n::t("win.details"), IDC_DETAILS_BTN, layout.details_btn);
 
+    // 四张页面卡片是 owner-draw 的 BUTTON，只承担背景/描边绘制。Win32 子窗口按创建顺序排 Z 序，
+    // 卡片先创建会压在其后创建的全部控件之上（句柄存在、IsWindowVisible 为真，但实际被遮住）。
+    // 因此创建完成后必须把卡片移到同级 Z 序底部，确保输入框、按钮、列表与文字可见且可点击。
+    for card in [group_drives, group_settings, group_preferences, about_card] {
+        send_groupbox_to_bottom(card);
+    }
+
     Controls {
         caption, nav_home, nav_mount, nav_settings, nav_about, page_title,
         mount_summary, group_drives, list, refresh, disconnect, open_explorer, mount_status,
@@ -611,8 +618,7 @@ pub fn is_visible(hwnd: HWND) -> bool {
     !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 }
 }
 
-/// 将仅作分组边框的 GROUPBOX 放到同级控件 Z 序底部，确保内部控件可见并可响应命中测试。
-#[allow(dead_code)]
+/// 将仅作卡片背景的 owner-draw 控件放到同级控件 Z 序底部，确保内部控件可见并可响应命中测试。
 fn send_groupbox_to_bottom(hwnd: HWND) {
     if hwnd.is_null() {
         return;
