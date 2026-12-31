@@ -1,9 +1,9 @@
-﻿; WinWebDAV 0.2.0 Inno Setup script (official installer technology by user direction).
+﻿; WinWebDAV 0.2.1 Inno Setup script (official installer technology by user direction).
 ; Build with scripts\build-installer.ps1 (ISCC). Production dist build must NOT define SANDBOX_TEST.
 ; SANDBOX_TEST is a test-only compile variant writing exclusively below SandboxRoot; see INSTALL.md.
 
 #define MyAppName "WinWebDAV"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.2.1"
 #define MyAppPublisher "qfmc7040"
 #define MyAppURL "https://github.com/qfmc7040/Win-webdav"
 #define MyAppId "B7E6B4F2-3C1D-4A5E-9F80-2D6C7A1B9E34"
@@ -26,10 +26,10 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 AppCopyright=Copyright (c) 2026 qfmc7040. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
-VersionInfoVersion=0.2.0.0
+VersionInfoVersion=0.2.1.0
 VersionInfoTextVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
-VersionInfoDescription=WinWebDAV 0.2.0 Setup (bundles unmodified official WinFsp 2.2 MSI)
+VersionInfoDescription=WinWebDAV 0.2.1 Setup (bundles unmodified official WinFsp 2.2 MSI)
 VersionInfoProductName={#MyAppName}
 VersionInfoProductTextVersion={#MyAppVersion}
 VersionInfoCopyright=Copyright (c) 2026 qfmc7040; WinFsp Copyright (C) Bill Zissimopoulos

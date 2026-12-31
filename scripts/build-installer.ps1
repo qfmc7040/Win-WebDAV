@@ -141,7 +141,7 @@ $isccVersion = ((& $iscc --version) | Select-Object -First 1).Trim()
 Write-Host "ISCC: $iscc (engine version $isccVersion, $((Get-Item -LiteralPath $iscc).Length) bytes, SHA256 $(Get-Sha256 $iscc))"
 if (-not (Test-Path -LiteralPath $iss -PathType Leaf)) { [Console]::Error.WriteLine("ERROR: missing script $iss"); exit 1 }
 $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($lock.schema -ne 'winwebdav-installer-payload-lock/1' -or $lock.product -ne 'WinWebDAV' -or $lock.version -ne '0.2.0') { [Console]::Error.WriteLine('ERROR: unexpected payload lock schema/product/version.'); exit 1 }
+if ($lock.schema -ne 'winwebdav-installer-payload-lock/1' -or $lock.product -ne 'WinWebDAV' -or $lock.version -ne '0.2.1') { [Console]::Error.WriteLine('ERROR: unexpected payload lock schema/product/version.'); exit 1 }
 $officialMsi = '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19'
 if ($lock.officialWinFspMsi.sha256 -ne $officialMsi -or $lock.officialWinFspMsi.size -ne 2220032) { [Console]::Error.WriteLine('ERROR: official WinFsp MSI lock constant changed.'); exit 1 }
 $frozen = @{ 'WinWebDAV.exe' = '7926107e74ae455cc187f7df46d9dad966ebc9781416b1ea3e4363790dbab758'; 'winwebdav-cli.exe' = 'fa4789b210430c6bd9b49a157af1e995ca9428778f6772f18da08d3127fe59c3' }
