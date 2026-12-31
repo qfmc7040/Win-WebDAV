@@ -259,6 +259,7 @@
     "win.auto_connect": "启动后自动连接上次成功的配置",
     "win.silent_start": "静默启动（直接在托盘运行）",
     "win.cache.browse": "更改目录…",
+    "win.cache.pick_folder": "选择软件数据目录…",
     "win.cache.dialog_title": "选择 WinWebDAV 软件数据目录",
     "win.cache.reset": "恢复默认",
     "win.hint.cache": "配置、凭据密文与界面设置所在位置；默认是安装目录的 data 文件夹。旧版数据首次启动自动迁移，更改后立即切换，不覆盖目标已有数据。",

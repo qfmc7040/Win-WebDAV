@@ -41,7 +41,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NULL, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, IsWindowVisible, MoveWindow, RegisterWindowMessageW, SendMessageW,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, UpdateLayeredWindow, BM_GETCHECK,
-    BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+    BM_SETCHECK, BM_SETIMAGE, BS_AUTOCHECKBOX, BS_ICON, BS_OWNERDRAW, BS_RADIOBUTTON, HICON,
+    IMAGE_ICON, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
     CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
     ES_LEFT, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD, ES_READONLY, GWL_EXSTYLE, HWND_BOTTOM,
     HWND_TOPMOST, IDCANCEL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
@@ -59,7 +60,7 @@ use crate::license::{WINFSP_COPYRIGHT_NOTICE, WINFSP_PROJECT_URL};
 use crate::model::{
     IDC_ABOUT_APP_NAME, IDC_ABOUT_AUTHOR_LINK, IDC_ABOUT_CARD, IDC_ABOUT_DETAIL, IDC_ABOUT_LICENSE_BACK,
     IDC_ABOUT_LICENSE_BTN, IDC_ABOUT_REPO_LINK, IDC_AUTO_CONNECT_CHECK, IDC_AUTOSTART_CHECK,
-    IDC_CACHE_BROWSE, IDC_CACHE_DIR_EDIT, IDC_CACHE_RESET, IDC_CAPTION, IDC_CONNECT,
+    IDC_CACHE_BROWSE, IDC_CACHE_DIR_EDIT, IDC_CACHE_FOLDER_BTN, IDC_CACHE_RESET, IDC_CAPTION, IDC_CONNECT,
     IDC_DETAILS_BTN, IDC_DISCONNECT, IDC_DRIVE_COMBO, IDC_DRIVE_LIST, IDC_GROUP_DRIVES,
     IDC_GROUP_PREFERENCES, IDC_GROUP_SETTINGS, IDC_HOME_STATUS, IDC_LABEL_CACHE_DIR,
     IDC_LABEL_CLOSE_SECTION, IDC_LABEL_DRIVE, IDC_LABEL_LANGUAGE, IDC_LABEL_MODE, IDC_LABEL_NAME,
@@ -132,6 +133,10 @@ pub struct Controls {
     pub settings_group_advanced: HWND,
     pub label_cache_dir: HWND,
     pub cache_dir_edit: HWND,
+    /// 路径框右侧、Windows 原生样式的文件夹图标按钮。
+    pub cache_folder_btn: HWND,
+    /// 文件夹按钮使用的系统库存图标；窗口销毁后由 AppState 调用 DestroyIcon 释放一次。
+    pub cache_folder_icon: HICON,
     pub cache_browse: HWND,
     pub cache_reset: HWND,
     pub settings_status: HWND,
@@ -155,7 +160,7 @@ pub struct Controls {
 
 impl Controls {
     /// 全部控件句柄，供统一设置字体等操作使用。
-    pub fn handles(&self) -> [HWND; 65] {
+    pub fn handles(&self) -> [HWND; 66] {
         [
             self.caption, self.nav_home, self.nav_mount, self.nav_settings, self.nav_about,
             self.page_title, self.mount_summary, self.group_drives, self.list, self.refresh,
@@ -169,7 +174,8 @@ impl Controls {
             self.radio_close_ask, self.radio_close_minimize, self.radio_close_exit,
             self.settings_group_startup, self.autostart_check, self.auto_connect_check,
             self.silent_start_check, self.settings_group_advanced, self.label_cache_dir,
-            self.cache_dir_edit, self.cache_browse, self.cache_reset, self.settings_status,
+            self.cache_dir_edit, self.cache_folder_btn, self.cache_browse, self.cache_reset,
+            self.settings_status,
             self.about_card, self.about_app_name, self.about_tagline, self.about_repo_link,
             self.about_author_link, self.license_copyright, self.license_url, self.license_note,
             self.license_third_party, self.about_license_btn, self.about_detail,
@@ -207,7 +213,8 @@ fn create_child(
 /// 按布局创建全部子控件，并返回句柄集合。
 ///
 /// 普通按钮统一 owner-draw（主/次/文字/危险四级由 theme 决定）；导航也是 owner-draw BUTTON，
-/// 但绘制为无边框列表项。复选框与单选保留系统原生交互与无障碍行为。
+/// 但绘制为无边框列表项。软件数据目录右侧的文件夹图标按钮保留 Windows 原生 BUTTON 主题样式；
+/// 复选框与单选保留系统原生交互与无障碍行为。
 pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> Controls {
     let base = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
     let tab = base | WS_TABSTOP;
@@ -306,6 +313,24 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
     let cache_style = tab | (ES_LEFT as u32) | (ES_AUTOHSCROLL as u32) | (ES_READONLY as u32);
     let cache_dir_edit = create_child(parent, hinstance, "EDIT", "", cache_style, WS_EX_CLIENTEDGE,
         IDC_CACHE_DIR_EDIT, layout.cache_dir_edit, None);
+    // 文件夹图标按钮：BS_ICON + 系统库存文件夹图标，由系统主题原生绘制（不进入 owner-draw 分支）。
+    let cache_folder_btn = create_child(
+        parent, hinstance, "BUTTON", i18n::t("win.cache.pick_folder"),
+        tab | BS_ICON as u32, 0, IDC_CACHE_FOLDER_BTN, layout.cache_folder_btn, None,
+    );
+    let cache_folder_icon = crate::icon::load_folder_icon();
+    if !cache_folder_btn.is_null() && !cache_folder_icon.is_null() {
+        // SAFETY: BM_SETIMAGE 仅把图标绑定到按钮；句柄由 Controls 保管，
+        // 等按钮窗口销毁后统一 DestroyIcon，避免绘制期间提前释放。
+        unsafe {
+            SendMessageW(
+                cache_folder_btn,
+                BM_SETIMAGE,
+                IMAGE_ICON as WPARAM,
+                cache_folder_icon as LPARAM,
+            );
+        }
+    }
     let cache_browse = button(i18n::t("win.cache.browse"), IDC_CACHE_BROWSE, layout.cache_browse);
     let cache_reset = button(i18n::t("win.cache.reset"), IDC_CACHE_RESET, layout.cache_reset);
     let settings_status = label("", IDC_SETTINGS_STATUS, layout.settings_status);
@@ -350,8 +375,9 @@ pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> C
         group_preferences, settings_group_general, label_language, language_combo, label_mode,
         mode_combo, label_close_section, radio_close_ask, radio_close_minimize, radio_close_exit,
         settings_group_startup, autostart_check, auto_connect_check, silent_start_check,
-        settings_group_advanced, label_cache_dir, cache_dir_edit, cache_browse, cache_reset,
-        settings_status, about_card, about_app_name, about_tagline, about_repo_link,
+        settings_group_advanced, label_cache_dir, cache_dir_edit, cache_folder_btn,
+        cache_folder_icon, cache_browse, cache_reset, settings_status, about_card, about_app_name,
+        about_tagline, about_repo_link,
         about_author_link, license_copyright, license_url, license_note, license_third_party,
         about_license_btn, about_detail, about_license_back, status_edit, details_btn,
     }
@@ -1010,6 +1036,9 @@ pub fn set_cue_banner(hwnd: HWND, text: &str) {
 }
 
 /// 原生资源管理器风格文件夹选择器；取消或失败返回 None。仅选择已存在的文件系统路径。
+///
+/// 使用 Shell 原生 SHBrowseForFolderW（BIF_NEWDIALOGSTYLE）而非 IFileOpenDialog：
+/// 后者依赖系统 FileOpenDialog COM 类注册，部分环境会将其替换为不兼容的第三方实现而卡住。
 ///
 /// 调用期间有模态消息循环，必须从消息循环泵中在释放 AppState 借用后调用。
 pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {

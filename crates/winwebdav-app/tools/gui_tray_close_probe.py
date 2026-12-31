@@ -1133,12 +1133,20 @@ def scenario_adaptive_resize_and_min_track(exe):
         # 设置
         u.SendMessageW(int(u.GetDlgItem(main, 1203) or 0), BM_CLICK, 0, 0)
         check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1226) or 0)), 2.0), "Settings page not visible after nav click")
-        for cid, name in ((1226, "language"), (1018, "mode"), (1017, "autostart"), (1230, "auto-connect"), (1237, "silent-start"), (1232, "cache edit"), (1233, "cache browse"), (1234, "cache reset"), (1243, "settings inline status")):
+        for cid, name in ((1226, "language"), (1018, "mode"), (1017, "autostart"), (1230, "auto-connect"), (1237, "silent-start"), (1232, "cache edit"), (1250, "cache folder button"), (1233, "cache browse"), (1234, "cache reset"), (1243, "settings inline status")):
             inside(cw, ch, cid, f"min {name}")
         ex, _, ew, _ = rel(1232)
+        fx, _, fw, fh = rel(1250)
         bx, _, bw, _ = rel(1233)
         rx, _, rw, _ = rel(1234)
-        check(ex + ew <= bx and bx + bw <= rx and ew >= s(140), f"min settings cache row overlaps or too narrow: edit={(ex, ew)} browse={(bx, bw)} reset={(rx, rw)}")
+        check(ex + ew <= fx and fx + fw <= bx and bx + bw <= rx and ew >= s(140), f"min settings cache row overlaps or too narrow: edit={(ex, ew)} folder={(fx, fw)} browse={(bx, bw)} reset={(rx, rw)}")
+        check(fw == fh and s(28) <= fw <= s(36), f"cache folder button should be a compact square: {(fx, fw, fh)}")
+        # 文件夹按钮保留 Windows 原生 BUTTON 样式：BS_ICON(0x40) 且非 BS_OWNERDRAW(0xF)，并已绑定图标句柄。
+        fh_btn = int(u.GetDlgItem(main, 1250) or 0)
+        fstyle = int(u.GetWindowLongPtrW(fh_btn, GWL_STYLE)) & 0xFFFFFFFF
+        check((fstyle & 0xF) == 0 and (fstyle & 0x40) != 0, f"cache folder button is not native BS_ICON style: {hex(fstyle)}")
+        icon = int(u.SendMessageW(fh_btn, 0x00F6, 1, 0))  # BM_GETIMAGE/IMAGE_ICON
+        check(icon != 0, "cache folder button has no native folder icon")
         # 关于与许可：摘要 + 二级全文
         u.SendMessageW(int(u.GetDlgItem(main, 1204) or 0), BM_CLICK, 0, 0)
         check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1117) or 0)), 2.0), "About summary not visible after nav click")

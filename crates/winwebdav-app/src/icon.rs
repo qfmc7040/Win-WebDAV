@@ -1,10 +1,14 @@
-//! 应用自有图标的运行时加载。
+//! 应用自有图标与系统库存按钮图标的运行时加载。
 //!
 //! `WinWebDAV.exe` 的资源 ID 1（RT_GROUP_ICON）内嵌多尺寸 .ico。窗口类与托盘都从当前模块
 //! 按系统大/小图标度量取帧，避免把默认 32 px 位图直接缩小到标题栏或通知区。
-//! 所有句柄均以 `LR_SHARED` 加载，由系统缓存管理，调用方不得 DestroyIcon。
+//! 应用自有图标均以 `LR_SHARED` 加载，由系统缓存管理，调用方不得 DestroyIcon；
+//! `load_folder_icon` 返回调用方独占的系统库存图标，需在控件销毁后 DestroyIcon。
 
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Shell::{
+    SHGetStockIconInfo, SHGSI_ICON, SHGSI_SMALLICON, SHSTOCKICONINFO, SIID_FOLDER,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, LoadIconW, LoadImageW, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
     LR_SHARED, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
@@ -56,9 +60,36 @@ pub fn load_small_icon() -> HICON {
     load_metric_icon(SM_CXSMICON, SM_CYSMICON)
 }
 
+/// 系统 Shell 提供的原生文件夹小图标，用于“选择软件数据目录”按钮。
+///
+/// 返回由调用方独占的 HICON；控件销毁后必须调用 DestroyIcon 释放一次。失败返回空指针。
+pub fn load_folder_icon() -> HICON {
+    // SAFETY: SHSTOCKICONINFO 为全零合法的 Win32 结构；cbSize 正确且调用期间有效。
+    let mut info: SHSTOCKICONINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHSTOCKICONINFO>() as u32;
+    // SAFETY: info 是有效输出缓冲；成功时系统把需 DestroyIcon 的库存图标写入 hIcon。
+    let hr = unsafe { SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &mut info) };
+    if hr < 0 {
+        std::ptr::null_mut()
+    } else {
+        info.hIcon
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    #[test]
+    fn native_folder_stock_icon_loads_and_can_be_destroyed() {
+        let icon = load_folder_icon();
+        assert!(!icon.is_null(), "系统库存文件夹图标句柄不应为空");
+        // SAFETY: icon 由 load_folder_icon 返回，测试中只销毁一次。
+        unsafe {
+            assert_ne!(DestroyIcon(icon), 0);
+        }
+    }
 
     #[test]
     fn embedded_brand_icons_are_not_the_system_fallback() {

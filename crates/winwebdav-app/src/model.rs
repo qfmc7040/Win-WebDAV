@@ -122,11 +122,13 @@ pub const IDC_LANGUAGE_COMBO: u16 = 1226;
 pub const IDC_AUTO_CONNECT_CHECK: u16 = 1230;
 /// 设置页：静默启动开关（开机或手动启动直接常驻托盘）。
 pub const IDC_SILENT_START_CHECK: u16 = 1237;
-/// 设置页：软件数据目录标签、只读路径、选择与恢复默认按钮、说明。
+/// 设置页：软件数据目录标签、只读路径、文件夹图标按钮、选择与恢复默认按钮、说明。
 pub const IDC_LABEL_CACHE_DIR: u16 = 1231;
 pub const IDC_CACHE_DIR_EDIT: u16 = 1232;
 pub const IDC_CACHE_BROWSE: u16 = 1233;
 pub const IDC_CACHE_RESET: u16 = 1234;
+/// 设置页：紧邻路径框右侧的 Windows 原生文件夹图标按钮（打开资源管理器风格目录选择器）。
+pub const IDC_CACHE_FOLDER_BTN: u16 = 1250;
 #[allow(dead_code)]
 pub const IDC_HINT_CACHE: u16 = 1235;
 /// 关于页：霜蓝瓷白圆角自绘卡片（纯视觉）。

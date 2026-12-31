@@ -259,6 +259,7 @@
     "win.auto_connect": "Auto-connect last successful profile on startup",
     "win.silent_start": "Silent startup (run in the tray)",
     "win.cache.browse": "Change…",
+    "win.cache.pick_folder": "Choose app data folder…",
     "win.cache.dialog_title": "Choose the WinWebDAV data folder",
     "win.cache.reset": "Use default",
     "win.hint.cache": "Where profiles, encrypted credentials and UI settings live. Defaults to the data folder beside the app. Old data migrates on first launch; changing folders switches immediately without overwriting existing target data.",

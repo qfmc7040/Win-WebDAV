@@ -19,7 +19,8 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Shell::{ShellExecuteW, NIN_SELECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow,
+    BringWindowToTop, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect,
+    GetForegroundWindow,
     GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow, PostMessageW,
     PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, BN_CLICKED, CBN_SELCHANGE, GWLP_USERDATA, IDCANCEL, IDOK,
@@ -489,6 +490,7 @@ impl AppState {
         win::set_text(c.silent_start_check, t("win.silent_start"));
         win::set_text(c.settings_group_advanced, t("win.settings.advanced"));
         win::set_text(c.label_cache_dir, t("win.label.cache_dir"));
+        win::set_text(c.cache_folder_btn, t("win.cache.pick_folder"));
         win::set_text(c.cache_browse, t("win.cache.browse"));
         win::set_text(c.cache_reset, t("win.cache.reset"));
         win::set_text(c.details_btn, t("win.details"));
@@ -595,6 +597,7 @@ impl AppState {
         win::place(c.settings_group_advanced, l.settings_group_advanced, None);
         win::place(c.label_cache_dir, l.label_cache_dir, None);
         win::place(c.cache_dir_edit, l.cache_dir_edit, None);
+        win::place(c.cache_folder_btn, l.cache_folder_btn, None);
         win::place(c.cache_browse, l.cache_browse, None);
         win::place(c.cache_reset, l.cache_reset, None);
         win::place(c.settings_status, l.settings_status, None);
@@ -644,8 +647,8 @@ impl AppState {
             c.label_mode, c.mode_combo, c.label_close_section, c.radio_close_ask,
             c.radio_close_minimize, c.radio_close_exit, c.settings_group_startup,
             c.autostart_check, c.auto_connect_check, c.silent_start_check,
-            c.settings_group_advanced, c.label_cache_dir, c.cache_dir_edit, c.cache_browse,
-            c.cache_reset, c.settings_status,
+            c.settings_group_advanced, c.label_cache_dir, c.cache_dir_edit, c.cache_folder_btn,
+            c.cache_browse, c.cache_reset, c.settings_status,
         ] {
             win::show_control(h, settings);
         }
@@ -1261,6 +1264,7 @@ impl AppState {
         win::enable(c.silent_start_check, !busy);
         // 更改数据目录会重建服务，必须先确保没有任何由本实例托管的盘符。
         let can_switch_dir = !busy && !self.drives.iter().any(|drive| drive.managed);
+        win::enable(c.cache_folder_btn, can_switch_dir);
         win::enable(c.cache_browse, can_switch_dir);
         win::enable(c.cache_reset, can_switch_dir);
         // 语言切换只改界面与 ui.json.language，不触碰挂载；后台任务进行中与退出阶段仍可切换。
@@ -2089,7 +2093,9 @@ impl AppState {
             model::IDC_SAVE_PROFILE => self.begin_save_profile(),
             model::IDC_DISCONNECT => self.begin_disconnect(),
             model::IDC_OPEN_EXPLORER => self.begin_open_explorer(),
-            model::IDC_CACHE_BROWSE if !self.drives.iter().any(|drive| drive.managed) => {
+            model::IDC_CACHE_FOLDER_BTN | model::IDC_CACHE_BROWSE
+                if !self.drives.iter().any(|drive| drive.managed) =>
+            {
                 self.pending_pick_cache = true;
             }
             model::IDC_CACHE_RESET if !self.drives.iter().any(|drive| drive.managed) => {
@@ -3022,6 +3028,13 @@ impl AppState {
                 DeleteObject(self.page_title_font);
             }
             self.page_title_font = std::ptr::null_mut();
+        }
+        if !self.controls.cache_folder_icon.is_null() {
+            // SAFETY: 文件夹按钮窗口已销毁，库存图标句柄由本实例独占，仅释放一次。
+            unsafe {
+                DestroyIcon(self.controls.cache_folder_icon);
+            }
+            self.controls.cache_folder_icon = std::ptr::null_mut();
         }
         // SAFETY: 通知消息循环在主窗口销毁后退出。
         unsafe {

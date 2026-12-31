@@ -108,6 +108,8 @@ pub struct Layout {
     pub settings_group_advanced: Rect,
     pub label_cache_dir: Rect,
     pub cache_dir_edit: Rect,
+    /// 路径框右侧、Windows 原生样式的文件夹图标按钮。
+    pub cache_folder_btn: Rect,
     pub cache_browse: Rect,
     pub cache_reset: Rect,
     pub settings_status: Rect,
@@ -202,17 +204,21 @@ impl Layout {
         let group_preferences = Rect::new(gx, card_top, card_w, card_h);
         let mode_combo = Rect::new(s(368), s(184), (inner_right - s(368)).max(s(200)), s(28));
         let radio_w = (inner_right - s(240)).max(s(300));
-        // 缓存数据目录：三个控件从右向左依次排布，路径输入框吃掉剩余宽度。
+        // 缓存数据目录：四个控件从右向左依次排布，路径输入框吃掉剩余宽度；
+        // 文件夹图标按钮紧贴路径框右侧，其余按钮与它保持原有间距。
         let cache_reset_w = s(150);
         let cache_reset_x = inner_right - cache_reset_w;
         let cache_browse_w = s(120);
         let cache_browse_x = cache_reset_x - s(8) - cache_browse_w;
+        let cache_folder_w = s(32);
+        let cache_folder_x = cache_browse_x - s(8) - cache_folder_w;
         let cache_dir_edit = Rect::new(
             input_x,
             s(510),
-            (cache_browse_x - s(8) - input_x).max(s(140)),
+            (cache_folder_x - s(4) - input_x).max(s(140)),
             s(28),
         );
+        let cache_folder_btn = Rect::new(cache_folder_x, s(508), cache_folder_w, s(32));
         let cache_browse = Rect::new(cache_browse_x, s(508), cache_browse_w, s(32));
         let cache_reset = Rect::new(cache_reset_x, s(508), cache_reset_w, s(32));
         let settings_status = Rect::new(inner_left, s(568), inner_w, s(24));
@@ -291,6 +297,7 @@ impl Layout {
             settings_group_advanced: r(224, 476, 300, 24),
             label_cache_dir: r(224, 510, 104, 28),
             cache_dir_edit,
+            cache_folder_btn,
             cache_browse,
             cache_reset,
             settings_status,
@@ -439,6 +446,7 @@ mod tests {
                     ("settings_group_advanced", l.settings_group_advanced),
                     ("label_cache_dir", l.label_cache_dir),
                     ("cache_dir_edit", l.cache_dir_edit),
+                    ("cache_folder_btn", l.cache_folder_btn),
                     ("cache_browse", l.cache_browse),
                     ("cache_reset", l.cache_reset),
                     ("settings_status", l.settings_status),
@@ -589,6 +597,7 @@ mod tests {
                 ("silent_start", l.silent_start_check),
                 ("settings_group_advanced", l.settings_group_advanced),
                 ("cache_dir_edit", l.cache_dir_edit),
+                ("cache_folder_btn", l.cache_folder_btn),
                 ("cache_browse", l.cache_browse),
                 ("cache_reset", l.cache_reset),
                 ("settings_status", l.settings_status),
@@ -614,6 +623,17 @@ mod tests {
             assert!(l.home_status.y > l.connect.y + l.connect.h);
             assert!(l.mount_status.y > l.refresh.y + l.refresh.h);
             assert!(l.settings_status.y > l.cache_browse.y + l.cache_browse.h);
+            // 软件数据目录行：路径框 -> 文件夹图标按钮 -> 更改目录 -> 恢复默认，自左向右依次相邻。
+            assert!(
+                l.cache_dir_edit.x + l.cache_dir_edit.w <= l.cache_folder_btn.x
+                    && l.cache_folder_btn.x + l.cache_folder_btn.w <= l.cache_browse.x
+                    && l.cache_browse.x + l.cache_browse.w <= l.cache_reset.x,
+                "{label} cache row controls out of order"
+            );
+            assert_eq!(
+                l.cache_folder_btn.w, l.cache_folder_btn.h,
+                "{label} folder button must be square"
+            );
             assert!(l.status_edit.h <= scale(28, l.dpi));
             assert_eq!(l.status_edit.y, l.client_h - scale(44, l.dpi));
             assert_eq!(l.nav_about.y + l.nav_about.h, l.client_h - scale(28, l.dpi));
