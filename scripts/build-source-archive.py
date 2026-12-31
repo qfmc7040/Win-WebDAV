@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Build a deterministic CANDIDATE/formal corresponding-source offer archive for WinWebDAV 0.2.0.
+"""Build a deterministic CANDIDATE/formal corresponding-source offer archive for WinWebDAV 0.2.1.
 
 Scope: only source, build/install scripts, licenses/notices and pinned upstream LGPL crate archives.
 Never includes target/, .git/, .agent-teams/, dist binaries, runtime evidence, caches or user data.
@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCT = 'WinWebDAV'
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 ZIP_PREFIX = PRODUCT + '-' + VERSION + '-corresponding-source'
 ROOT_FILES = ['.gitignore', 'Cargo.lock', 'Cargo.toml', 'LICENSE', 'README.md', 'rust-toolchain.toml']
 SOURCE_DIRS = ['.cargo', 'crates', 'docs', 'installer', 'scripts', 'tests', 'vendor']
@@ -192,7 +192,7 @@ def main():
     if args.candidate and mismatches:
         manifest['statusNotes'].append('CANDIDATE: payload-lock/.iss not yet synchronized with updated notices/INSTALL or new frozen binaries: ' + ', '.join(mismatches))
     readme = []
-    readme += ['WinWebDAV 0.2.0 — 对应源码/重链接材料候选归档说明', '=' * 72]
+    readme += ['WinWebDAV 0.2.1 — 对应源码/重链接材料候选归档说明', '=' * 72]
     if args.candidate:
         readme += ['*** CANDIDATE / NOT FOR PUBLICATION ***', 'This archive was generated from a work-in-progress tree. It is not a published source offer and does not by itself discharge LGPLv3 obligations.']
     readme += ['', '一、归档绑定（生成时根 dist 实际哈希）']
@@ -221,7 +221,7 @@ def main():
         '  3) 法务/评审确认 LGPLv3 §4 的“源码形式足以重链接”或另附目标/对象文件与链接步骤；本归档提供完整源码与构建脚本，不包含预编译目标/签名；',
         '  4) 归档与 sidecar SHA-256 不是数字签名，发布签名/校验渠道由发布负责人决定。',
         '', '五、可复现命令',
-        '  python scripts/build-source-archive.py --output target/source-offer/WinWebDAV-0.2.0-corresponding-source-CANDIDATE.zip --candidate',
+        '  python scripts/build-source-archive.py --output target/source-offer/WinWebDAV-0.2.1-corresponding-source-CANDIDATE.zip --candidate',
         '  （全部依赖缓存候选：加 --with-all-dependency-crates；固定时间戳默认 %d）' % args.source_date_epoch,
     ]
     readme_bytes = ('\n'.join(readme) + '\n').encode('utf-8')

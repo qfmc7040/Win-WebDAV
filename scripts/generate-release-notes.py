@@ -253,7 +253,7 @@ def render_notes(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True, help="workspace version, e.g. 0.2.0")
+    parser.add_argument("--version", required=True, help="workspace version, e.g. 0.2.1")
     parser.add_argument("--tag", required=True, help="release tag being published")
     parser.add_argument("--to", default="HEAD", help="released commit (default HEAD)")
     parser.add_argument("--from-tag", default="", help="override the previous tag/commit range start")

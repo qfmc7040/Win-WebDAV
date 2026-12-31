@@ -100,7 +100,7 @@ v2 在应用进程内实现 WebDAV 引擎与 WinFsp 文件系统，可直接按 
 ~~~
 
 - **依赖方向**：<code>winwebdav-app → winwebdav-core</code>；<code>winwebdav-cli → winwebdav-core</code>；<code>winwebdav-core → winwebdav-fs</code>；<code>winwebdav-fs → winfsp / winfsp-sys</code>（及 reqwest、roxmltree、url、base64 等）。<code>winwebdav-fs</code> 不得依赖 core；core 的公共 API 不暴露 WinFsp 原始句柄/HWND；app/cli 不直接链接 <code>winwebdav-fs</code>/<code>winfsp</code>。
-- **workspace 集成（t7）**：根 <code>Cargo.toml</code> 把 <code>crates/winwebdav-fs</code> 并入产品 workspace（版本与三包一致，仍 <code>0.2.0</code> 或实际发布版本，由包元数据决定）；根 <code>Cargo.lock</code> 锁定全部依赖；保留或替换本地 <code>winfsp-sys</code> patch 时必须保证离线可复现构建，不依赖除已安装 Rust/MSVC 外的新网络下载；<code>vendor/winfsp-sys</code> 原样或仅最小构建补丁，其内部 2.1 DLL 不进入 dist/安装包。t2 阶段暂不并入，以免干扰 fs-dev。
+- **workspace 集成（t7）**：根 <code>Cargo.toml</code> 把 <code>crates/winwebdav-fs</code> 并入产品 workspace（版本与三包一致，仍 <code>0.2.1</code>，由包元数据决定）；根 <code>Cargo.lock</code> 锁定全部依赖；保留或替换本地 <code>winfsp-sys</code> patch 时必须保证离线可复现构建，不依赖除已安装 Rust/MSVC 外的新网络下载；<code>vendor/winfsp-sys</code> 原样或仅最小构建补丁，其内部 2.1 DLL 不进入 dist/安装包。t2 阶段暂不并入，以免干扰 fs-dev。
 - **核心数据流**：GUI/CLI 构造 v2 请求 → core 校验/解密 → WinFsp：fs manager 预检/选盘/启动主机，core 只记内存 ledger；WebClient：走 v1 后端与 mounts.json → 返回统一 outcome/capacity。GUI 另管 ui.json 与 Run 键；CLI 不碰二者。
 
 ### 3.1 WinFsp 2.2 运行时加载与版本约束（关键）

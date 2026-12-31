@@ -163,7 +163,7 @@ foreach ($p in $lock.payloads) {
     }
     if ($len -ne [long]$p.size -or $hash -ne $p.sha256) { [Console]::Error.WriteLine("ERROR: payload mismatch $($p.source): size=$len sha256=$hash expected size=$($p.size) sha256=$($p.sha256)"); exit 1 }
     if ($p.role -eq 'official-winfsp-msi' -and ($hash -ne $officialMsi -or $len -ne 2220032)) { [Console]::Error.WriteLine('ERROR: official WinFsp MSI is not the frozen original.'); exit 1 }
-    if ($frozen.ContainsKey($p.relativePath) -and $hash -ne $frozen[$p.relativePath]) { [Console]::Error.WriteLine("ERROR: $($p.relativePath) is not the frozen 0.2.0 release binary."); exit 1 }
+    if ($frozen.ContainsKey($p.relativePath) -and $hash -ne $frozen[$p.relativePath]) { [Console]::Error.WriteLine("ERROR: $($p.relativePath) does not match the frozen release binary hash in payload-lock.json."); exit 1 }
     if ($p.role -eq 'app-exe' -or $p.role -eq 'cli-exe') { $validatedExeHashes[$p.relativePath] = $hash }
     Write-Host ("payload OK {0,-22} {1,9} {2}  {3}" -f $p.role, $len, $hash, $p.source)
 }
