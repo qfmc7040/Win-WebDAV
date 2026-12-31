@@ -11,7 +11,7 @@
 <p align="center"><strong>把 WebDAV 变成 Windows 资源管理器里的盘符。</strong><br>
 原生 Win32 桌面应用 · Rust 实现 · 默认使用应用内 WinFsp 2.2 虚拟盘</p>
 
-> **当前版本：0.2.0（源码）。** 本文档对应当前源码，包含四页原生界面、简体中文 / English 切换，以及新的托盘交互。发布物与验证范围见[发布状态](#发布状态与验证范围)。
+> **当前版本：0.2.1（源码）。** 本文档对应当前源码，包含四页原生界面、简体中文 / English 切换，以及新的托盘交互。发布物与验证范围见[发布状态](#发布状态与验证范围)。
 
 ## 为什么选择 WinWebDAV
 
@@ -167,7 +167,7 @@ cargo build --workspace --release --locked --offline
 ~~~
 
 - [scripts/build.ps1](scripts/build.ps1) 构建 release GUI/CLI 并复制到 <code>dist\</code>；[scripts/build-installer.ps1](scripts/build-installer.ps1) 在校验载荷锁后调用 Inno Setup 7 的 <code>ISCC.exe</code> 生成安装包。注意这些脚本会覆盖对应构建输出，不要用新构建物覆盖需要保留的冻结发行物。
-- 推送到 <code>main</code> 的 Auto Release 工作流会运行工作区测试、构建 GUI/CLI，并临时安装固定版本（<code>7.2.0-preview-1</code>）且校验 SHA-256 的官方 x64 Inno Setup，以 <code>-PrereleaseSnapshot</code> 模式把本次提交的 exe 打包成未签名的 <code>WinWebDAV-Setup.exe</code>。工作流按 <code>v&lt;version&gt;-beta&lt;N&gt;</code>（如 <code>v0.2.0-beta1</code>、<code>v0.2.0-beta2</code>）递增命名标签，并在推送新预发布前清空仓库内所有旧 GitHub Release（仅保留 Git 标签用于生成更新日志），因此 Releases 页面只保留最新构建。该安装器与便携包一起上传到本次预发布和 Actions artifact，不写回本地冻结的 <code>dist/</code>；本地正式安装器仍按上一条流程构建。
+- 推送到 <code>main</code> 的 Auto Release 工作流会运行工作区测试、构建 GUI/CLI，并临时安装固定版本（<code>7.2.0-preview-1</code>）且校验 SHA-256 的官方 x64 Inno Setup，以 <code>-PrereleaseSnapshot</code> 模式把本次提交的 exe 打包成未签名的 <code>WinWebDAV-Setup.exe</code>。工作流按 <code>v&lt;version&gt;-beta&lt;N&gt;</code>（如 <code>v0.2.1-beta1</code>、<code>v0.2.1-beta2</code>）递增命名标签；每次发布只会新建本次预发布并上传资产，不再删除或覆盖仓库内已有的 GitHub Release 与 Git tag，历史构建会保留在 Releases 页面。该安装器与便携包一起上传到本次预发布和 Actions artifact，不写回本地冻结的 <code>dist/</code>；本地正式安装器仍按上一条流程构建。
 - 仅验证应用单元测试可运行 <code>cargo test -p winwebdav-app</code>。其中包含多语言键/占位符完整性、<code>ui.json</code> 语言校验、中文与 English 状态/容量文本、原生托盘菜单结构与语言勾选等回归测试。
 - 本地 GUI 探针位于 [tests/e2e](tests/e2e/README.md)；契约、需求与 ADR 位于 [docs](docs/requirements-v2.md)。
 
@@ -214,7 +214,7 @@ cargo build --workspace --release --locked --offline
 
 ## 发布状态与验证范围
 
-- 当前 workspace 版本为 **0.2.0**。多语言、托盘与 README 更新属于源码变更；随后已选用新应用图标并重新构建 <code>dist/</code> 中的主程序、CLI 与安装器，同步更新了 <code>installer/payload-lock.json</code>、ISS 定义与构建脚本中的尺寸和哈希，详见[应用图标说明](docs/icon.md)。<code>release/WinWebDAV-v0.2.0/</code> 是历史冻结快照，未被改动。
+- 当前 workspace 版本为 **0.2.1**。多语言、托盘与 README 更新属于源码变更；随后已选用新应用图标并重新构建 <code>dist/</code> 中的主程序、CLI 与安装器，同步更新了 <code>installer/payload-lock.json</code>、ISS 定义与构建脚本中的尺寸和哈希，详见[应用图标说明](docs/icon.md)。<code>release/WinWebDAV-v0.2.0/</code> 是历史冻结快照，未被改动。
 - 单实例复用属于后续源码变更（<code>crates/winwebdav-app/src/single_instance.rs</code>）；当前 <code>dist/</code> 中的主程序与安装器仍是上一提交的构建，尚未包含该改动，需要重新构建并安装后才会生效。
 - 当前本地 <code>dist/WinWebDAV-Setup.exe</code> 已重新构建并包含可选桌面快捷方式，大小与 SHA-256 见[应用图标说明](docs/icon.md)。沙箱变体实测：静默默认不创建；显式传入 <code>/TASKS=desktopicon</code> 后创建指向 <code>WinWebDAV.exe</code> 且无参数的快捷方式；卸载自动移除。真实管理员交互安装中的勾选与桌面显示尚未实机验证。
 - 本次以单元/结构回归测试、本地重建与资源检查为证据：新图标重建时应用测试 106 项、CLI 测试 24 项通过，并校验了主程序、CLI 与安装器内嵌的图标资源。该次构建使用 Inno Setup 7.2.0 预览版且未签名，未把正式安装器实际安装到系统，也未做发布版 GUI 实机桌面截图与真实 UAC 验证；早先 v2 的完整验收结果**不自动适用于本次改动**，真实 WebDAV 服务联调等仍需在后续发布流程中验证。

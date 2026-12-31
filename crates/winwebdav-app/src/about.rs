@@ -28,7 +28,7 @@ pub const WINFSP_RS_LINK_TEXT: &str =
 
 /// “关于”页结构化说明的简体中文兼容常量；运行时按当前语言从资源读取同文。
 #[allow(dead_code)]
-pub const ABOUT_STRUCTURED_TEXT: &str = r#"WinWebDAV v0.2.0 — 原生 Windows WebDAV 虚拟磁盘与连接工具
+pub const ABOUT_STRUCTURED_TEXT: &str = r#"WinWebDAV v0.2.1 — 原生 Windows WebDAV 虚拟磁盘与连接工具
 原生 Win32 桌面应用：默认使用应用内 WinFsp 虚拟盘，也可由用户显式选择 WebClient 兼容模式回退；不自动切换模式。
 
 项目与作者
@@ -102,7 +102,7 @@ mod tests {
     fn about_text_contains_all_required_license_facts_and_links() {
         let text = all_displayed_text();
         for needle in [
-            "WinWebDAV v0.2.0",
+            "WinWebDAV v0.2.1",
             "Copyright (C) 2026 qfmc7040",
             "WinWebDAV 自身源码采用 MIT 许可证",
             "发行二进制还包含 LGPL-3.0-only 组件",

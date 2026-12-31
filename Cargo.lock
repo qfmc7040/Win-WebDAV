@@ -1360,7 +1360,7 @@ version = "0.12.2+winfsp-2.1"
 
 [[package]]
 name = "winwebdav-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1370,7 +1370,7 @@ dependencies = [
 
 [[package]]
 name = "winwebdav-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows-sys 0.59.0",
  "winwebdav-core",
@@ -1378,7 +1378,7 @@ dependencies = [
 
 [[package]]
 name = "winwebdav-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "winwebdav-fs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "reqwest",

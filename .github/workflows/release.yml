@@ -3,14 +3,13 @@
 #   2. 用固定版本与校验和的官方 Inno Setup 编译预发布安装器（打包本次构建的 GUI/CLI）；
 #   3. 打包便携 ZIP、单独 exe、WinWebDAV-Setup.exe 与 SHA256SUMS.txt，并上传为 Actions artifact；
 #   4. 从 Git 提交历史生成中文更新日志；
-#   5. 清空仓库内所有旧 GitHub Release，再创建本次预发布 GitHub Release 并上传资产。
+#   5. 创建本次预发布 GitHub Release 并上传资产；不会清理或覆盖已有 Release 与 Git tag。
 #
 # 仅修改 Markdown 文档、docs/、design/ 或 LICENSE 的提交不会触发。
-# 版本号来自 Cargo.toml 的 workspace.package.version（当前 0.2.0），不自动改源码版本；
-# 每次发布使用递增的预发布标签 v<version>-beta<N>（如 v0.2.0-beta1、v0.2.0-beta2）。
+# 版本号来自 Cargo.toml 的 workspace.package.version（当前 0.2.1），不自动改源码版本；
+# 每次发布使用递增的预发布标签 v<version>-beta<N>（如 v0.2.1-beta1、v0.2.1-beta2）。
 # N 为仓库现有 Release 与 Git tag 中同版本 v<version>-betaM 的最大 M 加 1；升级 workspace
-# 版本后从 beta1 重新开始。发布前会删除所有旧 Release（包括人工发布），仅保留 Git tag 供
-# 更新日志定位上一次构建；因此每次成功发布的 Releases 页面只保留本次构建。
+# 版本后从 beta1 重新开始。每次成功发布都会保留历史 Release 与 Git tag，便于回看与对比。
 # 正式冻结安装器仍由 scripts/build-installer.ps1 在本地按 payload-lock 构建；CI 使用其
 # -PrereleaseSnapshot 模式打包本次提交的未签名预发布安装器，不覆盖 dist 冻结发行物。
 name: Auto Release on Commit
@@ -293,7 +292,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Clear old releases and publish new prerelease
+      - name: Publish new prerelease
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -309,18 +308,8 @@ jobs:
           if ($assets.Count -eq 0) { throw 'no release assets to publish' }
           Write-Host "Publishing $env:RELEASE_TAG with $($assets.Count) assets to $env:GITHUB_REPOSITORY"
 
-          # 新标签序号已由 meta 步骤基于现有 Release 与 tag 计算完成。推送前清空所有旧 Release，
-          # 只保留本次构建；不删除 Git tag，更新日志仍可定位上一次构建并生成有效对比链接。
-          $oldTags = @(& gh release list --repo $env:GITHUB_REPOSITORY --limit 1000 --json tagName --jq '.[].tagName')
-          if ($LASTEXITCODE -ne 0) { throw "gh release list failed ($LASTEXITCODE)" }
-          foreach ($oldTag in $oldTags) {
-            if (-not $oldTag) { continue }
-            Write-Host "Deleting old release: $oldTag"
-            & gh release delete $oldTag --repo $env:GITHUB_REPOSITORY --yes
-            if ($LASTEXITCODE -ne 0) { throw "gh release delete failed for ${oldTag} ($LASTEXITCODE)" }
-          }
-
-          # 旧 Release 已清空，再创建唯一的新预发布并上传本次资产。
+          # 新标签序号已由 meta 步骤基于现有 Release 与 tag 计算完成。这里只创建本次新预发布
+          # 并上传本次资产，不删除或覆盖任何旧 GitHub Release 与 Git tag。
           & gh release create $env:RELEASE_TAG $assets --repo $env:GITHUB_REPOSITORY --target $env:RELEASE_TARGET --title $env:RELEASE_TITLE --notes-file $notesPath --prerelease
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
           & gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName,url,isPrerelease
