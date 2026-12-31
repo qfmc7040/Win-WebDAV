@@ -1,4 +1,4 @@
-# WinWebDAV 0.2.0 安装与使用说明（Inno Setup）
+# WinWebDAV 0.2.1 安装与使用说明（Inno Setup）
 
 本文件随 WinWebDAV 安装包发布并安装到安装目录。正式安装器由 **Inno Setup 7**（本发布使用 7.2.0-preview-1 的 ISCC.exe）从仓库 `installer\WinWebDAV.iss` 编译为 `dist\WinWebDAV-Setup.exe`。`scripts\build-installer.ps1` 先按 `installer\payload-lock.json` 校验全部输入载荷的 SHA-256，再调用 ISCC；构建不联网、不下载工具。
 
@@ -19,7 +19,7 @@
 | `vendor\winfsp\LICENSE.txt` | 36,658 | `68ae2fa9d8e6110ebdc9a236beecf118e279f8a26530daf09c9e682c231f7879` |
 | `licenses\LGPL-3.0.txt` | 7,652 | `97628afebc60f026f5c2b25d7491c46a5c4ee61f693e7cfa07fbd2c03605979b` |
 | `licenses\MIT.txt` / `Apache-2.0.txt` / `Unicode-3.0.txt` / `GPL-3.0.txt` | 见锁定文件 | 见 `installer\payload-lock.json` |
-| `THIRD-PARTY-NOTICES.txt` | 25,510 | `da2273c998635ebed7bd878579e606bfb72424350f70863abfde104304871fa9` |
+| `THIRD-PARTY-NOTICES.txt` | 25,510 | `d8621a4fa598e6930680f6712b75c50857112ddd2afd35cfec35950dda1fa5a1` |
 | `INSTALL.md`（本文件） | 见锁定文件 | 见 `installer\payload-lock.json`；最终 Setup 哈希见 `docs\verification-v2.md` 与 t8 报告 |
 
 官方 WinFsp MSI 在 `[Files]` 中以同一未修改源文件出现两次：一次 `dontcopy` 仅在 `{tmp}` 临时提取用于哈希校验与正常 msiexec 安装；一次正常安装到 `{app}\vendor\winfsp\` 供校验/修复。Inno 仅做无损压缩存储，提取后逐字节还原，不重打包、不改名内容、不打补丁、不重新签名。
@@ -30,8 +30,8 @@
 
 ```
 %ProgramFiles%\WinWebDAV\
-  WinWebDAV.exe                          图形界面主程序（0.2.0）
-  winwebdav-cli.exe                      命令行程序（0.2.0）
+  WinWebDAV.exe                          图形界面主程序（0.2.1）
+  winwebdav-cli.exe                      命令行程序（0.2.1）
   unins000.exe / unins000.dat            Inno Setup 生成的标准卸载程序与数据
   LICENSE                                WinWebDAV 自身源码的 MIT 许可原文（与仓库根 LICENSE 逐字节相同）
   THIRD-PARTY-NOTICES.txt                本项目、WinFsp、winfsp/winfsp-sys LGPL 与 Rust 依赖声明
@@ -137,7 +137,7 @@ Start-Process -FilePath "$env:ProgramFiles\WinWebDAV\unins000.exe" -ArgumentList
   - **设置**：默认挂载方式（WinFsp/WebClient）、登录 Windows 后自动启动复选框（默认未勾选）、点击主窗口关闭按钮时的偏好（每次询问/最小化到托盘/直接关闭），持久化于 `ui.json`；选择即尽力保存，失败回滚并提示，不影响已有挂载；自启仅由该显式复选框写当前用户 Run。
   - **关于 WinWebDAV**：只读展示著作权与许可层级、WinFsp 精确版权句/官方仓库链接、winfsp-rs 上游链接、项目仓库/作者链接及第三方声明全文（编译期内嵌完整 `THIRD-PARTY-NOTICES.txt` 与摘要），离线可读；链接为固定 HTTPS，仅用户实际点击才打开。
 - **默认 WinFsp 模式（应用内虚拟磁盘）**：GUI 默认 WinFsp；应用内 `winwebdav-fs` 引擎调用已安装官方 WinFsp 2.2，把 WebDAV 呈现为 D:–Z: 本地卷；数据面不经 WebClient/WNet、不写 `mounts.json`。运行时需要 WinFsp 2.2.x，缺失明确报 `WINFS_UNAVAILABLE`，不静默回退。
-- **显式 WebClient 回退**：界面选择兼容模式；容量显示“容量未知（WebClient 兼容模式不读取服务端配额）”。旧 v1 `mounts.json` 与网络位置快捷方式只在该模式使用。CLI 默认 WinFsp，显式 `--mode webclient` 才使用 WebClient；`winwebdav-cli --help`/`--version` 可查看。`--version`/`-V` 为多行输出：首行仍精确为 `winwebdav-cli 0.2.0`，空行后附共享许可声明；`--help`/`-h`/`mount --help` 末尾附同一公告块（完整 WinFsp 句 + URL + MIT/LGPL 层级）；`list`/`status`/`mount` 的机器输出不追加公告。
+- **显式 WebClient 回退**：界面选择兼容模式；容量显示“容量未知（WebClient 兼容模式不读取服务端配额）”。旧 v1 `mounts.json` 与网络位置快捷方式只在该模式使用。CLI 默认 WinFsp，显式 `--mode webclient` 才使用 WebClient；`winwebdav-cli --help`/`--version` 可查看。`--version`/`-V` 为多行输出：首行仍精确为 `winwebdav-cli 0.2.1`，空行后附共享许可声明；`--help`/`-h`/`mount --help` 末尾附同一公告块（完整 WinFsp 句 + URL + MIT/LGPL 层级）；`list`/`status`/`mount` 的机器输出不追加公告。
 - **容量（2A 真实配额）**：WinFsp 模式按服务器 RFC 4331 配额属性显示 Known(total/free/used) 真实文字或 Unknown；Unknown 时卷信息 0/0，不伪造、不回退 C: 盘。Explorer 容量条/卷信息有系统限制，以应用内文字为准；WebClient 不读配额。
 - **许可可见声明**：GUI 的“关于 WinWebDAV”页与 `winwebdav-cli --version`/`--help` 公告都显示完整句 “WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos” 与链接 https://github.com/winfsp/winfsp 。GUI 关于页实际可见四行：①完整版权句；②官方链接（可读/可点击固定 https）；③“WinWebDAV 自身源码采用 MIT 许可证；发行二进制还包含 LGPL-3.0-only 组件（winfsp 与 winfsp-sys）。”；④“WinFsp 是独立的第三方组件；完整许可证与第三方声明见安装目录。”，并另列项目/作者/winfsp-rs 链接与内嵌完整声明。WinFsp 是独立第三方组件（GPLv3 + FLOSS 例外）；MIT 只描述项目自有源码，不能将整个二进制描述为仅 MIT。完整原文见本目录 licenses\\ 与 THIRD-PARTY-NOTICES.txt。
 - **托盘、关闭与自启（5C）**：原生 Win32 托盘；关闭对话框三分支并可记住选择到 `ui.json`；`--minimized-to-tray` 仅用于登录自启。开机自启默认不勾选；仅用户显式勾选才写当前用户 `HKCU\Run\WinWebDAV` = `"<exe路径>" --minimized-to-tray`。5C 仅在 HTTPS+已保存 DPAPI 密码+上次仍挂载记录时按 mode 后台重挂，失败非阻塞；显式退出/托盘退出清理自动重挂记录并安全卸载自有盘。安装器不改这些设置。
@@ -193,7 +193,7 @@ Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Un
 Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name WinWebDAV -ErrorAction SilentlyContinue  # 安装器不应新增
 Get-Service WinFsp.Launcher | Format-List Name,Status,StartType   # 保持运行，WinFsp 注册信息原样
 # 手动从开始菜单启动 WinWebDAV -> 正常 GUI 无 --minimized-to-tray；导航 首页/挂载/设置/关于；关于页可见四行许可声明+链接+完整声明
-# CLI --version -> 首行精确 winwebdav-cli 0.2.0，随后多行许可公告（完整 WinFsp 句+URL+MIT/LGPL 层级）；--help 末尾同公告
+# CLI --version -> 首行精确 winwebdav-cli 0.2.1，随后多行许可公告（完整 WinFsp 句+URL+MIT/LGPL 层级）；--help 末尾同公告
 
 # 2) 升级（新版 setup 放另一个文件，仍同一 AppId/同一目录）
 '{"sentinel":"keep-me"}' | Set-Content "$env:APPDATA\WinWebDAV\installer-upgrade-sentinel.json"

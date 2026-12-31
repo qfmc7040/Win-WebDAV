@@ -47,9 +47,9 @@ def build():
     counts = Counter(p['license'] for p in pkgs)
     L = []
     A = L.append
-    A('WinWebDAV 0.2.0 — THIRD-PARTY NOTICES / 第三方软件与许可声明')
+    A('WinWebDAV 0.2.1 — THIRD-PARTY NOTICES / 第三方软件与许可声明')
     A('=' * 78)
-    A('本文件随 WinWebDAV 安装包及安装目录分发，适用于 WinWebDAV 0.2.0 的 Windows x64 发行物。')
+    A('本文件随 WinWebDAV 安装包及安装目录分发，适用于 WinWebDAV 0.2.1 的 Windows x64 发行物。')
     A('本文件是声明与许可索引，不是法律意见；完整许可原文位于安装目录 licenses\\ 子目录。')
     A('')
     A('一、本项目 WinWebDAV')

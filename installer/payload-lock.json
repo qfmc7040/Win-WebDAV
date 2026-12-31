@@ -94,7 +94,7 @@
    "relativePath": "THIRD-PARTY-NOTICES.txt",
    "role": "third-party-notices",
    "size": 25510,
-   "sha256": "da2273c998635ebed7bd878579e606bfb72424350f70863abfde104304871fa9"
+   "sha256": "d8621a4fa598e6930680f6712b75c50857112ddd2afd35cfec35950dda1fa5a1"
   },
   {
    "resource": "WinWebDAV.payload.INSTALL.md",
@@ -102,7 +102,7 @@
    "relativePath": "INSTALL.md",
    "role": "install-guide",
    "size": 31135,
-   "sha256": "63a67d52076e19625d34011497e11dd10eb5aa577469ca4f21e8b8ba8f5fc671"
+   "sha256": "0eba9c61a0aef74a94b397ab1d44701a3d9368f54eafd97cd8b92b108534a5ee"
   }
  ]
 }
