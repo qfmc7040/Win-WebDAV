@@ -1,15 +1,20 @@
-//! 纯布局计算：四页原生 Win32 界面（首页 → 挂载 → 设置 → 关于）的 DIP 坐标，运行时按 DPI 缩放。
+//! 纯布局计算：原生 Win32 界面的 DIP 坐标、DPI 缩放与可缩放窗口的自适应布局。
 //!
-//! 本模块不调用 Win32；分页可见性由 AppState 控制，隐藏页的控件不参与命中与 Tab 遍历。
+//! 信息架构：一级导航为「连接 / 已挂载 / 设置」；「关于与许可」位于左下角作为次要入口。
+//! 布局以 1000×760 DIP 为默认尺寸，可缩小到最小客户区 900×680 DIP；超出默认尺寸时，
+//! 卡片、输入框、列表、许可全文与底部状态栏随窗口宽度/高度伸展。本模块不调用 Win32。
 
-/// 客户区逻辑宽度（DIP）。
-pub const CLIENT_WIDTH: i32 = 1000;
-/// 客户区逻辑高度（DIP）。
-pub const CLIENT_HEIGHT: i32 = 760;
+/// 默认客户区逻辑宽度（DIP），也是初次打开的期望宽度。
+pub const DEFAULT_CLIENT_WIDTH: i32 = 1000;
+/// 默认客户区逻辑高度（DIP），也是初次打开的期望高度。
+pub const DEFAULT_CLIENT_HEIGHT: i32 = 760;
+/// 允许的最小客户区逻辑宽度（DIP）：保证所有标签、输入框与缓存目录按钮完整可读。
+pub const MIN_CLIENT_WIDTH: i32 = 900;
+/// 允许的最小客户区逻辑高度（DIP）：保证设置页最后一行与关于页返回按钮完整可见。
+pub const MIN_CLIENT_HEIGHT: i32 = 680;
 /// 下拉列表展开时的总高度（DIP）。
 pub const COMBO_DROPDOWN_HEIGHT: i32 = 260;
-/// 全局状态区高度（DIP）。
-pub const STATUS_HEIGHT: i32 = 80;
+
 
 /// 相对客户区原点的像素矩形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,14 +55,14 @@ pub struct Layout {
     pub combo_total_h: i32,
     /// 左上角品牌标识（始终可见）。
     pub caption: Rect,
-    /// 左侧四项导航（始终可见）。
+    /// 左侧三个一级导航项（始终可见）。
     pub nav_home: Rect,
     pub nav_mount: Rect,
     pub nav_settings: Rect,
+    /// 左下角次要入口「关于与许可」（始终可见，随窗口高度贴底）。
     pub nav_about: Rect,
-    /// 当前页标题/副标题（始终可见，文本随页切换）。
+    /// 当前页标题（始终可见，文本随页切换）。
     pub page_title: Rect,
-    pub page_subtitle: Rect,
     /// 挂载页。
     pub group_drives: Rect,
     pub mount_summary: Rect,
@@ -65,22 +70,18 @@ pub struct Layout {
     pub refresh: Rect,
     pub disconnect: Rect,
     pub open_explorer: Rect,
-    pub hint_drive: Rect,
-    /// 首页连接卡片。
+    pub mount_status: Rect,
+    /// 连接页（原首页）。
     pub group_settings: Rect,
     pub label_profile: Rect,
     pub profile_combo: Rect,
-    pub new_profile: Rect,
-    pub delete_profile: Rect,
+    pub manage_profiles: Rect,
     pub label_name: Rect,
     pub name_edit: Rect,
-    pub hint_name: Rect,
     pub label_url: Rect,
     pub url_edit: Rect,
-    pub hint_url: Rect,
     pub label_drive: Rect,
     pub drive_combo: Rect,
-    pub hint_drive_mode: Rect,
     pub label_username: Rect,
     pub username_edit: Rect,
     pub label_password: Rect,
@@ -88,172 +89,237 @@ pub struct Layout {
     pub remember_check: Rect,
     pub connect: Rect,
     pub save_profile: Rect,
-    pub hint_connect: Rect,
-    /// 设置页。
+    pub home_status: Rect,
+    /// 设置页：按「常规 / 启动与托盘 / 高级」分组。
     pub group_preferences: Rect,
+    pub settings_group_general: Rect,
     pub label_language: Rect,
     pub language_combo: Rect,
     pub label_mode: Rect,
     pub mode_combo: Rect,
-    pub autostart_check: Rect,
-    pub auto_connect_check: Rect,
-    /// 静默启动开关：开机或手动启动直接常驻托盘，不弹出主窗口。
-    pub silent_start_check: Rect,
-    pub label_cache_dir: Rect,
-    pub cache_dir_edit: Rect,
-    pub cache_browse: Rect,
-    pub cache_reset: Rect,
-    pub hint_cache: Rect,
     pub label_close_section: Rect,
     pub radio_close_ask: Rect,
     pub radio_close_minimize: Rect,
     pub radio_close_exit: Rect,
-    pub hint_preferences: Rect,
-    /// 关于页霜蓝瓷白卡片（纯视觉，自绘）。
+    pub settings_group_startup: Rect,
+    pub autostart_check: Rect,
+    pub auto_connect_check: Rect,
+    pub silent_start_check: Rect,
+    pub settings_group_advanced: Rect,
+    pub label_cache_dir: Rect,
+    pub cache_dir_edit: Rect,
+    pub cache_browse: Rect,
+    pub cache_reset: Rect,
+    pub settings_status: Rect,
+    /// 关于与许可：摘要视图（默认）与完整声明二级视图共用同一张卡片。
     pub about_card: Rect,
-    /// 关于页（许可/链接只在此页可见）。
+    pub about_app_name: Rect,
+    pub about_tagline: Rect,
+    pub about_repo_link: Rect,
+    pub about_author_link: Rect,
+    /// 合规必显：WinFsp 完整版权句与官方仓库链接。
     pub license_copyright: Rect,
     pub license_url: Rect,
     pub license_note: Rect,
     pub license_third_party: Rect,
-    pub about_repo_link: Rect,
-    pub about_author_link: Rect,
-    pub about_rs_link: Rect,
+    pub about_license_btn: Rect,
+    /// 完整声明二级视图：只读全文与返回按钮（返回按钮贴卡片底部）。
     pub about_detail: Rect,
-    /// 跨页底部全局状态条（始终可见，不随切页清空）。
-    pub label_status: Rect,
+    pub about_license_back: Rect,
+    /// 窗口底部一行全局状态与「查看详情」（贴底、贴右）。
     pub status_edit: Rect,
+    pub details_btn: Rect,
 }
 
 impl Layout {
-    /// 按给定 DPI 生成全部控件矩形。
-    pub fn new(dpi: u32) -> Self {
+    /// 按实际客户区像素尺寸生成自适应布局。
+    ///
+    /// 小于最小尺寸的输入会被夹到最小客户区（窗口本身另有 WM_GETMINMAXINFO 最小尺寸限制，
+    /// 正常使用不会出现小于最小值的客户区）；宽度与高度变化时所有横向可伸展控件同步变化，
+    /// 列表、关于页声明全文随窗口高度伸展，底部状态栏与左下角关于入口始终贴底。
+    pub fn for_client(dpi: u32, client_w: i32, client_h: i32) -> Self {
         let dpi = dpi.max(48);
         let s = |v: i32| scale(v, dpi);
         let r = |x: i32, y: i32, w: i32, h: i32| Rect::new(s(x), s(y), s(w), s(h));
-        let gx = 200;
-        let gy = 112;
+
+        let cw = client_w.max(s(MIN_CLIENT_WIDTH));
+        let ch = client_h.max(s(MIN_CLIENT_HEIGHT));
+
+        // 通用骨架：左侧导航固定宽；右侧内容区随窗口宽度伸展；卡片贴齐统一右边距。
+        let gx = s(200);
+        let card_right = cw - s(20);
+        let card_w = (card_right - gx).max(s(400));
+        let card_top = s(84);
+        let card_bottom = ch - s(60);
+        let card_h = (card_bottom - card_top).max(s(300));
+        let inner_left = gx + s(24);
+        let inner_right = card_right - s(24);
+        let inner_w = (inner_right - inner_left).max(s(300));
+        let label_x = s(224);
+        let input_x = s(336);
+
+        // 底部一行全局状态：贴底（360；在默认 760 高度位于 y=716）与右侧详情按钮对齐卡片右边缘。
+        let status_y = ch - s(44);
+        let details_w = s(68);
+        let details_x = card_right - details_w;
+        let status_edit = Rect::new(
+            inner_left,
+            status_y,
+            (details_x - s(8) - inner_left).max(s(160)),
+            s(24),
+        );
+        let details_btn = Rect::new(details_x, status_y, details_w, s(24));
+
+        // ---------- 连接页 ----------
+        let group_settings = Rect::new(gx, card_top, card_w, card_h);
+        let manage_w = s(132);
+        let manage_x = inner_right - manage_w;
+        let profile_combo = Rect::new(input_x, s(136), (manage_x - s(8) - input_x).max(s(180)), s(28));
+        let name_edit = Rect::new(input_x, s(180), s(360), s(28));
+        let url_edit = Rect::new(input_x, s(224), (inner_right - input_x).max(s(200)), s(28));
+        let drive_combo = Rect::new(input_x, s(268), s(240), s(28));
+        let username_edit = Rect::new(input_x, s(312), s(360), s(28));
+        let password_edit = Rect::new(input_x, s(356), s(360), s(28));
+        let remember_check = Rect::new(input_x, s(392), (inner_right - input_x).max(s(200)), s(24));
+        let connect = Rect::new(input_x, s(432), s(132), s(36));
+        let save_profile = Rect::new(input_x + s(144), s(432), s(132), s(36));
+        let home_status = Rect::new(inner_left, s(484), inner_w, s(24));
+
+        // ---------- 已挂载页：列表高度与按钮、状态行随窗口高度伸缩 ----------
+        let group_drives = Rect::new(gx, card_top, card_w, card_h);
+        let mount_summary = Rect::new(inner_left, s(128), inner_w, s(24));
+        let mount_status_y = card_bottom - s(48);
+        let buttons_y = mount_status_y - s(8) - s(36);
+        let list_top = s(156);
+        let list_h = (buttons_y - s(16) - list_top).max(s(120));
+        let list = Rect::new(inner_left, list_top, inner_w, list_h);
+        let refresh = Rect::new(inner_left, buttons_y, s(88), s(36));
+        let disconnect = Rect::new(inner_left + s(96), buttons_y, s(132), s(36));
+        let open_explorer = Rect::new(inner_left + s(240), buttons_y, s(260), s(36));
+        let mount_status = Rect::new(inner_left, mount_status_y, inner_w, s(24));
+
+        // ---------- 设置页 ----------
+        let group_preferences = Rect::new(gx, card_top, card_w, card_h);
+        let mode_combo = Rect::new(s(368), s(184), (inner_right - s(368)).max(s(200)), s(28));
+        let radio_w = (inner_right - s(240)).max(s(300));
+        // 缓存数据目录：三个控件从右向左依次排布，路径输入框吃掉剩余宽度。
+        let cache_reset_w = s(150);
+        let cache_reset_x = inner_right - cache_reset_w;
+        let cache_browse_w = s(120);
+        let cache_browse_x = cache_reset_x - s(8) - cache_browse_w;
+        let cache_dir_edit = Rect::new(
+            input_x,
+            s(510),
+            (cache_browse_x - s(8) - input_x).max(s(140)),
+            s(28),
+        );
+        let cache_browse = Rect::new(cache_browse_x, s(508), cache_browse_w, s(32));
+        let cache_reset = Rect::new(cache_reset_x, s(508), cache_reset_w, s(32));
+        let settings_status = Rect::new(inner_left, s(568), inner_w, s(24));
+
+        // ---------- 关于与许可 ----------
+        let about_card = Rect::new(gx, card_top, card_w, card_h);
+        let about_link_w = inner_w;
+        let back_h = s(32);
+        let back_y = card_bottom - s(24) - back_h;
+        let detail_top = s(120);
+        let detail_bottom = back_y - s(8);
+        let about_detail = Rect::new(
+            inner_left,
+            detail_top,
+            inner_w,
+            (detail_bottom - detail_top).max(s(160)),
+        );
+        let about_license_back = Rect::new(inner_left, back_y, s(140), back_h);
+
         Self {
             dpi,
-            client_w: s(CLIENT_WIDTH),
-            client_h: s(CLIENT_HEIGHT),
+            client_w: cw,
+            client_h: ch,
             combo_total_h: s(COMBO_DROPDOWN_HEIGHT),
-            caption: r(22, 22, 148, 34),
-            nav_home: r(18, 96, 148, 42),
-            nav_mount: r(18, 154, 148, 42),
-            nav_settings: r(18, 212, 148, 42),
-            nav_about: r(18, 270, 148, 42),
-            page_title: r(208, 24, 764, 38),
-            page_subtitle: r(208, 66, 764, 26),
-            // 挂载页
-            group_drives: r(gx, gy, 780, 448),
-            // 卡片标题绘制在卡片内部顶部，内容整体留出标题带与内边距。
-            mount_summary: r(gx + 22, gy + 40, 736, 22),
-            list: r(gx + 18, gy + 68, 744, 252),
-            refresh: r(gx + 18, gy + 338, 100, 34),
-            disconnect: r(gx + 130, gy + 338, 132, 34),
-            open_explorer: r(gx + 274, gy + 338, 250, 34),
-            // 英文说明较长时会折成两行，预留两行高度。
-            hint_drive: r(gx + 18, gy + 394, 744, 38),
-            // 首页连接卡片
-            group_settings: r(gx, gy, 780, 428),
-            label_profile: r(224, 150, 104, 26),
-            profile_combo: r(336, 150, 360, 26),
-            new_profile: r(712, 148, 96, 30),
-            delete_profile: r(820, 148, 112, 30),
-            label_name: r(224, 192, 104, 26),
-            name_edit: r(336, 192, 360, 26),
-            hint_name: r(712, 192, 260, 26),
-            label_url: r(224, 234, 104, 26),
-            url_edit: r(336, 234, 592, 26),
-            hint_url: r(336, 266, 592, 20),
-            label_drive: r(224, 300, 104, 26),
-            drive_combo: r(336, 300, 240, 26),
-            hint_drive_mode: r(594, 300, 340, 26),
-            label_username: r(224, 342, 104, 26),
-            username_edit: r(336, 342, 300, 26),
-            label_password: r(224, 382, 104, 26),
-            password_edit: r(336, 382, 300, 26),
-            remember_check: r(336, 420, 500, 22),
-            connect: r(336, 462, 132, 36),
-            save_profile: r(480, 462, 132, 36),
-            // 允许英文提示折成两行，不与按钮或卡片边界重叠。
-            hint_connect: r(628, 462, 348, 38),
-            // 设置页：启动行为、数据目录与关闭行为统一排布在偏好卡片内。
-            group_preferences: r(gx, gy, 780, 496),
-            label_language: r(224, 146, 148, 26),
-            language_combo: r(376, 146, 260, 26),
-            label_mode: r(224, 184, 148, 26),
-            mode_combo: r(376, 184, 380, 26),
-            autostart_check: r(224, 222, 720, 26),
-            auto_connect_check: r(224, 254, 720, 26),
-            // 静默启动为设置页新增的第三个启动行为开关；其后的数据目录与关闭行为整体下移。
-            silent_start_check: r(224, 286, 720, 26),
-            label_cache_dir: r(224, 318, 148, 26),
-            cache_dir_edit: r(376, 316, 324, 28),
-            cache_browse: r(708, 314, 100, 32),
-            cache_reset: r(816, 314, 140, 32),
-            hint_cache: r(224, 352, 724, 42),
-            label_close_section: r(224, 400, 640, 26),
-            radio_close_ask: r(240, 432, 680, 26),
-            radio_close_minimize: r(240, 468, 680, 26),
-            radio_close_exit: r(240, 504, 680, 26),
-            hint_preferences: r(224, 540, 720, 48),
-            // 关于页：同样置于瓷白霜边卡片中，标题由自绘卡片绘制。
-            about_card: r(gx, gy, 780, 488),
-            license_copyright: r(224, 156, 732, 24),
-            license_url: r(224, 184, 732, 24),
-            // 许可说明保留两行高度，确保较长的译文（如 English）完整可读。
-            license_note: r(224, 216, 732, 32),
-            license_third_party: r(224, 252, 732, 32),
-            about_repo_link: r(224, 296, 732, 24),
-            about_author_link: r(224, 322, 732, 24),
-            about_rs_link: r(224, 348, 732, 24),
-            about_detail: r(220, 384, 740, 192),
-            // 全局状态条
-            label_status: r(208, 620, 400, 20),
-            status_edit: r(204, 644, 772, STATUS_HEIGHT),
+            caption: r(24, 26, 160, 34),
+            nav_home: r(16, 96, 152, 40),
+            nav_mount: r(16, 140, 152, 40),
+            nav_settings: r(16, 184, 152, 40),
+            nav_about: r(16, 0, 152, 32),
+            page_title: Rect::new(s(204), s(24), (cw - s(204) - s(24)).max(s(300)), s(42)),
+
+            // 已挂载
+            group_drives,
+            mount_summary,
+            list,
+            refresh,
+            disconnect,
+            open_explorer,
+            mount_status,
+
+            // 连接
+            group_settings,
+            label_profile: r(224, 136, 104, 28),
+            profile_combo,
+            manage_profiles: Rect::new(manage_x, s(134), manage_w, s(32)),
+            label_name: r(224, 180, 104, 28),
+            name_edit,
+            label_url: r(224, 224, 104, 28),
+            url_edit,
+            label_drive: r(224, 268, 104, 28),
+            drive_combo,
+            label_username: r(224, 312, 104, 28),
+            username_edit,
+            label_password: r(224, 356, 104, 28),
+            password_edit,
+            remember_check,
+            connect,
+            save_profile,
+            home_status,
+
+            // 设置
+            group_preferences,
+            settings_group_general: r(224, 108, 300, 24),
+            label_language: r(224, 144, 104, 28),
+            language_combo: r(336, 144, 260, 28),
+            label_mode: r(224, 184, 136, 28),
+            mode_combo,
+            label_close_section: Rect::new(label_x, s(224), inner_w, s(24)),
+            radio_close_ask: Rect::new(s(240), s(250), radio_w, s(24)),
+            radio_close_minimize: Rect::new(s(240), s(278), radio_w, s(24)),
+            radio_close_exit: Rect::new(s(240), s(306), radio_w, s(24)),
+            settings_group_startup: r(224, 344, 300, 24),
+            autostart_check: Rect::new(label_x, s(374), inner_w, s(26)),
+            auto_connect_check: Rect::new(label_x, s(404), inner_w, s(26)),
+            silent_start_check: Rect::new(label_x, s(434), inner_w, s(26)),
+            settings_group_advanced: r(224, 476, 300, 24),
+            label_cache_dir: r(224, 510, 104, 28),
+            cache_dir_edit,
+            cache_browse,
+            cache_reset,
+            settings_status,
+
+            // 关于与许可
+            about_card,
+            about_app_name: Rect::new(inner_left, s(124), (inner_w - s(0)).max(s(200)), s(32)),
+            about_tagline: Rect::new(inner_left, s(164), about_link_w, s(24)),
+            about_repo_link: Rect::new(inner_left, s(212), about_link_w, s(24)),
+            about_author_link: Rect::new(inner_left, s(240), about_link_w, s(24)),
+            license_copyright: Rect::new(inner_left, s(284), about_link_w, s(24)),
+            license_url: Rect::new(inner_left, s(312), about_link_w, s(24)),
+            license_note: Rect::new(inner_left, s(344), about_link_w, s(32)),
+            license_third_party: Rect::new(inner_left, s(380), about_link_w, s(32)),
+            about_license_btn: Rect::new(inner_left, s(432), s(280), s(36)),
+            about_detail,
+            about_license_back,
+
+            // 底部一行全局状态
+            status_edit,
+            details_btn,
         }
+        .with_nav_about(ch)
     }
 
-    /// 交互/可聚焦控件矩形（仅测试用于越界/重叠校验；分页重叠以各自可见集合为准）。
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn interactive(&self) -> Vec<(&'static str, Rect)> {
-        vec![
-            ("nav_home", self.nav_home),
-            ("nav_mount", self.nav_mount),
-            ("nav_settings", self.nav_settings),
-            ("nav_about", self.nav_about),
-            ("list", self.list),
-            ("refresh", self.refresh),
-            ("disconnect", self.disconnect),
-            ("open_explorer", self.open_explorer),
-            ("profile_combo", self.profile_combo),
-            ("new_profile", self.new_profile),
-            ("delete_profile", self.delete_profile),
-            ("name_edit", self.name_edit),
-            ("url_edit", self.url_edit),
-            ("drive_combo", self.drive_combo),
-            ("language_combo", self.language_combo),
-            ("mode_combo", self.mode_combo),
-            ("autostart_check", self.autostart_check),
-            ("auto_connect_check", self.auto_connect_check),
-            ("silent_start_check", self.silent_start_check),
-            ("cache_dir_edit", self.cache_dir_edit),
-            ("cache_browse", self.cache_browse),
-            ("cache_reset", self.cache_reset),
-            ("username_edit", self.username_edit),
-            ("password_edit", self.password_edit),
-            ("remember_check", self.remember_check),
-            ("radio_close_ask", self.radio_close_ask),
-            ("radio_close_minimize", self.radio_close_minimize),
-            ("radio_close_exit", self.radio_close_exit),
-            ("about_detail", self.about_detail),
-            ("connect", self.connect),
-            ("save_profile", self.save_profile),
-            ("status_edit", self.status_edit),
-        ]
+    /// 左下角「关于与许可」贴窗口底部（与右下角全局状态栏同一基线区域）。
+    fn with_nav_about(mut self, ch: i32) -> Self {
+        self.nav_about.y = ch - scale(60, self.dpi);
+        self
     }
 }
 
@@ -262,6 +328,13 @@ mod tests {
     use super::*;
 
     const DPIS: [u32; 5] = [96, 120, 144, 168, 192];
+    const SIZES: [(i32, i32); 5] = [
+        (MIN_CLIENT_WIDTH, MIN_CLIENT_HEIGHT),
+        (DEFAULT_CLIENT_WIDTH, DEFAULT_CLIENT_HEIGHT),
+        (1100, 820),
+        (1280, 900),
+        (1600, 1000),
+    ];
 
     #[test]
     fn scale_rounds_to_nearest_pixel() {
@@ -272,77 +345,184 @@ mod tests {
         assert_eq!(scale(100, 192), 200);
     }
 
+    #[test]
+    fn minimum_client_is_smaller_than_default_and_clamped() {
+        assert!(MIN_CLIENT_WIDTH < DEFAULT_CLIENT_WIDTH);
+        assert!(MIN_CLIENT_HEIGHT < DEFAULT_CLIENT_HEIGHT);
+        for dpi in DPIS {
+            let tiny = Layout::for_client(dpi, 10, 10);
+            assert_eq!(tiny.client_w, scale(MIN_CLIENT_WIDTH, dpi));
+            assert_eq!(tiny.client_h, scale(MIN_CLIENT_HEIGHT, dpi));
+            let big = Layout::for_client(
+                dpi,
+                scale(DEFAULT_CLIENT_WIDTH + 300, dpi),
+                scale(DEFAULT_CLIENT_HEIGHT + 200, dpi),
+            );
+            assert_eq!(big.client_w, scale(DEFAULT_CLIENT_WIDTH + 300, dpi));
+            assert_eq!(big.client_h, scale(DEFAULT_CLIENT_HEIGHT + 200, dpi));
+        }
+    }
+
     fn page_sets(l: &Layout) -> Vec<(&'static str, Vec<(&'static str, Rect)>)> {
         vec![
             (
                 "home",
                 vec![
+                    ("nav_home", l.nav_home),
+                    ("nav_mount", l.nav_mount),
+                    ("nav_settings", l.nav_settings),
+                    ("nav_about", l.nav_about),
+                    ("caption", l.caption),
+                    ("page_title", l.page_title),
+                    ("label_profile", l.label_profile),
                     ("profile_combo", l.profile_combo),
+                    ("manage_profiles", l.manage_profiles),
+                    ("label_name", l.label_name),
                     ("name_edit", l.name_edit),
+                    ("label_url", l.label_url),
                     ("url_edit", l.url_edit),
+                    ("label_drive", l.label_drive),
                     ("drive_combo", l.drive_combo),
+                    ("label_username", l.label_username),
                     ("username_edit", l.username_edit),
+                    ("label_password", l.label_password),
                     ("password_edit", l.password_edit),
                     ("remember_check", l.remember_check),
                     ("connect", l.connect),
                     ("save_profile", l.save_profile),
+                    ("home_status", l.home_status),
                     ("status_edit", l.status_edit),
+                    ("details_btn", l.details_btn),
                 ],
             ),
             (
                 "mount",
                 vec![
+                    ("nav_home", l.nav_home),
+                    ("nav_mount", l.nav_mount),
+                    ("nav_settings", l.nav_settings),
+                    ("nav_about", l.nav_about),
+                    ("caption", l.caption),
+                    ("page_title", l.page_title),
+                    ("mount_summary", l.mount_summary),
                     ("list", l.list),
                     ("refresh", l.refresh),
                     ("disconnect", l.disconnect),
                     ("open_explorer", l.open_explorer),
+                    ("mount_status", l.mount_status),
                     ("status_edit", l.status_edit),
+                    ("details_btn", l.details_btn),
                 ],
             ),
             (
                 "settings",
                 vec![
+                    ("nav_home", l.nav_home),
+                    ("nav_mount", l.nav_mount),
+                    ("nav_settings", l.nav_settings),
+                    ("nav_about", l.nav_about),
+                    ("caption", l.caption),
+                    ("page_title", l.page_title),
+                    ("settings_group_general", l.settings_group_general),
+                    ("label_language", l.label_language),
                     ("language_combo", l.language_combo),
+                    ("label_mode", l.label_mode),
                     ("mode_combo", l.mode_combo),
-                    ("autostart_check", l.autostart_check),
-                    ("auto_connect_check", l.auto_connect_check),
-                    ("silent_start_check", l.silent_start_check),
-                    ("cache_dir_edit", l.cache_dir_edit),
-                    ("cache_browse", l.cache_browse),
-                    ("cache_reset", l.cache_reset),
+                    ("label_close_section", l.label_close_section),
                     ("radio_close_ask", l.radio_close_ask),
                     ("radio_close_minimize", l.radio_close_minimize),
                     ("radio_close_exit", l.radio_close_exit),
+                    ("settings_group_startup", l.settings_group_startup),
+                    ("autostart_check", l.autostart_check),
+                    ("auto_connect_check", l.auto_connect_check),
+                    ("silent_start_check", l.silent_start_check),
+                    ("settings_group_advanced", l.settings_group_advanced),
+                    ("label_cache_dir", l.label_cache_dir),
+                    ("cache_dir_edit", l.cache_dir_edit),
+                    ("cache_browse", l.cache_browse),
+                    ("cache_reset", l.cache_reset),
+                    ("settings_status", l.settings_status),
                     ("status_edit", l.status_edit),
+                    ("details_btn", l.details_btn),
                 ],
             ),
             (
-                "about",
+                "about_summary",
                 vec![
-                    ("about_detail", l.about_detail),
+                    ("nav_home", l.nav_home),
+                    ("nav_mount", l.nav_mount),
+                    ("nav_settings", l.nav_settings),
+                    ("nav_about", l.nav_about),
+                    ("caption", l.caption),
+                    ("page_title", l.page_title),
+                    ("about_app_name", l.about_app_name),
+                    ("about_tagline", l.about_tagline),
+                    ("about_repo_link", l.about_repo_link),
+                    ("about_author_link", l.about_author_link),
+                    ("license_copyright", l.license_copyright),
+                    ("license_url", l.license_url),
+                    ("license_note", l.license_note),
+                    ("license_third_party", l.license_third_party),
+                    ("about_license_btn", l.about_license_btn),
                     ("status_edit", l.status_edit),
+                    ("details_btn", l.details_btn),
+                ],
+            ),
+            (
+                "about_license",
+                vec![
+                    ("nav_home", l.nav_home),
+                    ("nav_mount", l.nav_mount),
+                    ("nav_settings", l.nav_settings),
+                    ("nav_about", l.nav_about),
+                    ("caption", l.caption),
+                    ("page_title", l.page_title),
+                    ("about_detail", l.about_detail),
+                    ("about_license_back", l.about_license_back),
+                    ("status_edit", l.status_edit),
+                    ("details_btn", l.details_btn),
                 ],
             ),
         ]
     }
 
-    #[test]
-    fn page_controls_do_not_overlap_and_stay_inside_client() {
+    fn all_layouts() -> Vec<(String, Layout)> {
+        let mut out = Vec::new();
         for dpi in DPIS {
-            let l = Layout::new(dpi);
+            for (w, h) in SIZES {
+                out.push((
+                    format!("dpi={dpi} {w}x{h}"),
+                    Layout::for_client(dpi, scale(w, dpi), scale(h, dpi)),
+                ));
+            }
+            out.push((
+                format!("dpi={dpi} default_new"),
+                Layout::for_client(
+                    dpi,
+                    scale(DEFAULT_CLIENT_WIDTH, dpi),
+                    scale(DEFAULT_CLIENT_HEIGHT, dpi),
+                ),
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn page_controls_do_not_overlap_and_stay_inside_client_at_all_sizes() {
+        for (label, l) in all_layouts() {
             for (page, controls) in page_sets(&l) {
                 for (name, r) in &controls {
-                    assert!(r.w > 0 && r.h > 0, "{dpi} {page} {name} empty");
+                    assert!(r.w > 0 && r.h > 0, "{label} {page} {name} empty");
                     assert!(
                         r.x >= 0 && r.y >= 0 && r.x + r.w <= l.client_w && r.y + r.h <= l.client_h,
-                        "{dpi} {page} {name} {r:?} outside {}x{}",
+                        "{label} {page} {name} {r:?} outside {}x{}",
                         l.client_w,
                         l.client_h
                     );
                 }
                 for (i, (a, ra)) in controls.iter().enumerate() {
                     for (b, rb) in controls.iter().skip(i + 1) {
-                        assert!(!ra.intersects(rb), "{dpi} {page}: {a} overlaps {b}");
+                        assert!(!ra.intersects(rb), "{label} {page}: {a} overlaps {b}");
                     }
                 }
                 if page != "home" {
@@ -356,25 +536,24 @@ mod tests {
     }
 
     #[test]
-    fn navigation_and_global_status_are_always_available_and_cards_enclose_children() {
-        for dpi in DPIS {
-            let l = Layout::new(dpi);
-            for nav in [l.nav_home, l.nav_mount, l.nav_settings, l.nav_about] {
-                assert!(
-                    nav.w > 0
-                        && nav.h > 0
-                        && nav.x + nav.w <= l.client_w
-                        && nav.y + nav.h <= l.client_h
-                );
-            }
+    fn cards_enclose_children_and_fill_available_height_at_all_sizes() {
+        for (label, l) in all_layouts() {
             let check_child = |name: &str, r: Rect, g: Rect| {
                 assert!(
                     r.x >= g.x && r.y >= g.y && r.x + r.w <= g.x + g.w && r.y + r.h <= g.y + g.h,
-                    "{dpi} {name} escapes card"
+                    "{label} {name} escapes card"
                 );
             };
+            for g in [l.group_settings, l.group_drives, l.group_preferences, l.about_card] {
+                assert_eq!(g.x, scale(200, l.dpi), "{label} card x");
+                assert_eq!(g.y, scale(84, l.dpi), "{label} card y");
+                assert_eq!(g.x + g.w, l.client_w - scale(20, l.dpi), "{label} card right");
+                assert_eq!(g.y + g.h, l.client_h - scale(60, l.dpi), "{label} card bottom");
+            }
             for (name, r) in [
+                ("label_profile", l.label_profile),
                 ("profile", l.profile_combo),
+                ("manage_profiles", l.manage_profiles),
                 ("name", l.name_edit),
                 ("url", l.url_edit),
                 ("drive", l.drive_combo),
@@ -383,26 +562,103 @@ mod tests {
                 ("remember", l.remember_check),
                 ("connect", l.connect),
                 ("save", l.save_profile),
+                ("home_status", l.home_status),
             ] {
                 check_child(name, r, l.group_settings);
             }
             for (name, r) in [
+                ("mount_summary", l.mount_summary),
+                ("list", l.list),
+                ("refresh", l.refresh),
+                ("disconnect", l.disconnect),
+                ("open_explorer", l.open_explorer),
+                ("mount_status", l.mount_status),
+            ] {
+                check_child(name, r, l.group_drives);
+            }
+            for (name, r) in [
+                ("settings_group_general", l.settings_group_general),
                 ("language", l.language_combo),
                 ("mode", l.mode_combo),
-                ("autostart", l.autostart_check),
-                ("auto_connect", l.auto_connect_check),
-                ("silent_start", l.silent_start_check),
                 ("ask", l.radio_close_ask),
                 ("min", l.radio_close_minimize),
                 ("exit", l.radio_close_exit),
-                ("hint", l.hint_preferences),
+                ("settings_group_startup", l.settings_group_startup),
+                ("autostart", l.autostart_check),
+                ("auto_connect", l.auto_connect_check),
+                ("silent_start", l.silent_start_check),
+                ("settings_group_advanced", l.settings_group_advanced),
+                ("cache_dir_edit", l.cache_dir_edit),
+                ("cache_browse", l.cache_browse),
+                ("cache_reset", l.cache_reset),
+                ("settings_status", l.settings_status),
             ] {
                 check_child(name, r, l.group_preferences);
             }
-            assert!(!l.status_edit.intersects(&l.group_settings));
-            assert!(!l.status_edit.intersects(&l.group_preferences));
-            assert_eq!(l.client_w, scale(1000, dpi));
-            assert_eq!(l.client_h, scale(760, dpi));
+            for (name, r) in [
+                ("about_app_name", l.about_app_name),
+                ("about_tagline", l.about_tagline),
+                ("about_repo_link", l.about_repo_link),
+                ("about_author_link", l.about_author_link),
+                ("license_copyright", l.license_copyright),
+                ("license_url", l.license_url),
+                ("license_note", l.license_note),
+                ("license_third_party", l.license_third_party),
+                ("about_license_btn", l.about_license_btn),
+                ("about_detail", l.about_detail),
+                ("about_license_back", l.about_license_back),
+            ] {
+                check_child(name, r, l.about_card);
+            }
+            // 页面内联状态在操作按钮下方；全局状态为单行、贴底并位于卡片之外。
+            assert!(l.home_status.y > l.connect.y + l.connect.h);
+            assert!(l.mount_status.y > l.refresh.y + l.refresh.h);
+            assert!(l.settings_status.y > l.cache_browse.y + l.cache_browse.h);
+            assert!(l.status_edit.h <= scale(28, l.dpi));
+            assert_eq!(l.status_edit.y, l.client_h - scale(44, l.dpi));
+            assert_eq!(l.nav_about.y + l.nav_about.h, l.client_h - scale(28, l.dpi));
+            assert!(l.status_edit.y >= l.home_status.y + l.home_status.h);
+            assert!(l.status_edit.y >= l.about_card.y + l.about_card.h);
+            assert!(l.status_edit.y >= l.group_preferences.y + l.group_preferences.h);
+            assert!(!l.status_edit.intersects(&l.details_btn));
+        }
+    }
+
+    #[test]
+    fn content_grows_with_window_dimensions() {
+        for dpi in DPIS {
+            let min = Layout::for_client(
+                dpi,
+                scale(MIN_CLIENT_WIDTH, dpi),
+                scale(MIN_CLIENT_HEIGHT, dpi),
+            );
+            let big = Layout::for_client(
+                dpi,
+                scale(1400, dpi),
+                scale(960, dpi),
+            );
+            // 宽度增大：输入框、列表、状态栏与详情按钮同步伸展。
+            assert!(big.url_edit.w > min.url_edit.w);
+            assert!(big.profile_combo.w >= min.profile_combo.w);
+            assert!(big.list.w > min.list.w);
+            assert!(big.mount_summary.w > min.mount_summary.w);
+            assert!(big.status_edit.w > min.status_edit.w);
+            assert!(big.details_btn.x > min.details_btn.x);
+            assert!(big.cache_dir_edit.w > min.cache_dir_edit.w);
+            assert!(big.mode_combo.w > min.mode_combo.w);
+            assert!(big.about_detail.w > min.about_detail.w);
+            // 高度增大：列表与关于页声明区域伸展，按钮/状态栏随卡片底部下移。
+            assert!(big.list.h > min.list.h);
+            assert!(big.about_detail.h > min.about_detail.h);
+            assert!(big.open_explorer.y > min.open_explorer.y);
+            assert!(big.mount_status.y > min.mount_status.y);
+            assert!(big.about_license_back.y > min.about_license_back.y);
+            assert!(big.status_edit.y > min.status_edit.y);
+            // 最小尺寸下仍保留可用宽度。
+            assert!(min.cache_dir_edit.w >= scale(140, dpi));
+            assert!(min.url_edit.w >= scale(200, dpi));
+            assert!(min.list.h >= scale(120, dpi));
+            assert!(min.about_detail.h >= scale(160, dpi));
         }
     }
 }

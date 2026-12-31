@@ -29,11 +29,16 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
 };
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{
     SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
+    AdjustWindowRectEx, AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow,
+    GetWindowRect, MINMAXINFO,
+    MessageBoxW, PostMessageW, SetForegroundWindow, TrackPopupMenu, MB_ICONINFORMATION, MB_OK,
+    MF_DISABLED, MF_GRAYED, MF_STRING, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN,
+    WM_NULL, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, IsWindowVisible, MoveWindow, RegisterWindowMessageW, SendMessageW,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, UpdateLayeredWindow, BM_GETCHECK,
     BM_SETCHECK, BS_AUTOCHECKBOX, BS_OWNERDRAW, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
@@ -49,23 +54,25 @@ use winwebdav_core::SecretString;
 use crate::about;
 use crate::close_policy::{AskOutcome, CloseChoice};
 use crate::i18n;
-use crate::layout::{Layout, Rect};
+use crate::layout::{scale, Layout, Rect, MIN_CLIENT_HEIGHT, MIN_CLIENT_WIDTH};
 use crate::license::{WINFSP_COPYRIGHT_NOTICE, WINFSP_PROJECT_URL};
 use crate::model::{
-    IDC_ABOUT_AUTHOR_LINK, IDC_ABOUT_CARD, IDC_ABOUT_DETAIL, IDC_ABOUT_REPO_LINK,
-    IDC_ABOUT_WINFSP_RS_LINK, IDC_AUTOSTART_CHECK, IDC_AUTO_CONNECT_CHECK, IDC_CACHE_BROWSE,
-    IDC_CACHE_DIR_EDIT, IDC_CACHE_RESET, IDC_CAPTION, IDC_CONNECT, IDC_DELETE_PROFILE,
-    IDC_DISCONNECT, IDC_DRIVE_COMBO, IDC_DRIVE_LIST, IDC_GROUP_DRIVES, IDC_GROUP_PREFERENCES,
-    IDC_GROUP_SETTINGS, IDC_HINT_CACHE, IDC_HINT_CONNECT, IDC_HINT_DRIVE, IDC_HINT_DRIVE_MODE,
-    IDC_HINT_NAME, IDC_HINT_PREFERENCES, IDC_HINT_URL, IDC_LABEL_CACHE_DIR,
+    IDC_ABOUT_APP_NAME, IDC_ABOUT_AUTHOR_LINK, IDC_ABOUT_CARD, IDC_ABOUT_DETAIL, IDC_ABOUT_LICENSE_BACK,
+    IDC_ABOUT_LICENSE_BTN, IDC_ABOUT_REPO_LINK, IDC_AUTO_CONNECT_CHECK, IDC_AUTOSTART_CHECK,
+    IDC_CACHE_BROWSE, IDC_CACHE_DIR_EDIT, IDC_CACHE_RESET, IDC_CAPTION, IDC_CONNECT,
+    IDC_DETAILS_BTN, IDC_DISCONNECT, IDC_DRIVE_COMBO, IDC_DRIVE_LIST, IDC_GROUP_DRIVES,
+    IDC_GROUP_PREFERENCES, IDC_GROUP_SETTINGS, IDC_HOME_STATUS, IDC_LABEL_CACHE_DIR,
     IDC_LABEL_CLOSE_SECTION, IDC_LABEL_DRIVE, IDC_LABEL_LANGUAGE, IDC_LABEL_MODE, IDC_LABEL_NAME,
-    IDC_LABEL_PASSWORD, IDC_LABEL_PROFILE, IDC_LABEL_STATUS, IDC_LABEL_URL, IDC_LABEL_USERNAME,
-    IDC_LANGUAGE_COMBO, IDC_LICENSE_COPYRIGHT, IDC_LICENSE_NOTE, IDC_LICENSE_THIRD_PARTY,
-    IDC_LICENSE_URL, IDC_MODE_COMBO, IDC_MOUNT_SUMMARY, IDC_NAME_EDIT, IDC_NAV_ABOUT, IDC_NAV_HOME,
-    IDC_NAV_MOUNT, IDC_NAV_SETTINGS, IDC_NEW_PROFILE, IDC_OPEN_EXPLORER, IDC_PAGE_SUBTITLE,
+    IDC_LABEL_PASSWORD, IDC_LABEL_PROFILE, IDC_LABEL_URL, IDC_LABEL_USERNAME, IDC_LANGUAGE_COMBO,
+    IDC_LICENSE_COPYRIGHT, IDC_LICENSE_NOTE, IDC_LICENSE_THIRD_PARTY, IDC_LICENSE_URL,
+    IDC_MANAGE_PROFILES, IDC_MODE_COMBO, IDC_MOUNT_STATUS, IDC_MOUNT_SUMMARY, IDC_NAME_EDIT,
+    IDC_NAV_ABOUT, IDC_NAV_HOME, IDC_NAV_MOUNT, IDC_NAV_SETTINGS, IDC_OPEN_EXPLORER,
     IDC_PAGE_TITLE, IDC_PASSWORD_EDIT, IDC_PROFILE_COMBO, IDC_RADIO_CLOSE_ASK,
     IDC_RADIO_CLOSE_EXIT, IDC_RADIO_CLOSE_MINIMIZE, IDC_REFRESH, IDC_REMEMBER_CHECK,
-    IDC_SAVE_PROFILE, IDC_SILENT_START_CHECK, IDC_STATUS_EDIT, IDC_URL_EDIT, IDC_USERNAME_EDIT,
+    IDC_SAVE_PROFILE, IDC_SETTINGS_GROUP_ADVANCED, IDC_SETTINGS_GROUP_GENERAL,
+    IDC_SETTINGS_GROUP_STARTUP, IDC_SETTINGS_STATUS, IDC_SILENT_START_CHECK, IDC_STATUS_EDIT,
+    IDC_ABOUT_TAGLINE,
+    IDC_URL_EDIT, IDC_USERNAME_EDIT, IDM_PROFILE_DELETE, IDM_PROFILE_NEW,
 };
 use crate::util::{to_wide, wipe_u16};
 
@@ -73,157 +80,100 @@ use crate::util::{to_wide, wipe_u16};
 #[derive(Clone, Copy)]
 pub struct Controls {
     pub caption: HWND,
-    /// 四页导航（始终可见，当前页高亮）。
+    /// 一级导航（三个主要任务）+ 左下角「关于与许可」次要入口，始终可见。
     pub nav_home: HWND,
     pub nav_mount: HWND,
     pub nav_settings: HWND,
     pub nav_about: HWND,
-    /// 当前页标题/副标题。
+    /// 当前页标题（不再有页副标题）。
     pub page_title: HWND,
-    pub page_subtitle: HWND,
-    /// 挂载页已挂计数摘要。
+    /// 已挂载页。
     pub mount_summary: HWND,
-    /// 设置页偏好分组。
-    pub group_preferences: HWND,
-    /// 界面语言标签与下拉框。
-    pub label_language: HWND,
-    pub language_combo: HWND,
-    pub label_close_section: HWND,
-    pub radio_close_ask: HWND,
-    pub radio_close_minimize: HWND,
-    pub radio_close_exit: HWND,
-    pub hint_preferences: HWND,
-    /// 关于页霜蓝瓷白圆角卡片（自绘，仅视觉）。
-    pub about_card: HWND,
-    /// 关于页固定 HTTPS 链接与只读声明全文。
-    pub about_repo_link: HWND,
-    pub about_author_link: HWND,
-    pub about_rs_link: HWND,
-    pub about_detail: HWND,
     pub group_drives: HWND,
     pub list: HWND,
     pub refresh: HWND,
     pub disconnect: HWND,
     pub open_explorer: HWND,
-    pub hint_drive: HWND,
+    pub mount_status: HWND,
+    /// 连接页（原首页）。
     pub group_settings: HWND,
     pub label_profile: HWND,
     pub profile_combo: HWND,
-    pub new_profile: HWND,
-    pub delete_profile: HWND,
+    pub manage_profiles: HWND,
     pub label_name: HWND,
     pub name_edit: HWND,
-    pub hint_name: HWND,
     pub label_url: HWND,
     pub url_edit: HWND,
-    pub hint_url: HWND,
     pub label_drive: HWND,
     pub drive_combo: HWND,
-    pub hint_drive_mode: HWND,
-    /// “挂载方式”标签与下拉框。
-    pub label_mode: HWND,
-    pub mode_combo: HWND,
     pub label_username: HWND,
     pub username_edit: HWND,
     pub label_password: HWND,
     pub password_edit: HWND,
     pub remember_check: HWND,
-    /// “登录 Windows 后自动启动（最小化到托盘）”原生复选框（默认未勾选）。
+    pub connect: HWND,
+    pub save_profile: HWND,
+    pub home_status: HWND,
+    /// 设置页：常规 / 启动与托盘 / 高级 三组。
+    pub group_preferences: HWND,
+    pub settings_group_general: HWND,
+    pub label_language: HWND,
+    pub language_combo: HWND,
+    pub label_mode: HWND,
+    pub mode_combo: HWND,
+    pub label_close_section: HWND,
+    pub radio_close_ask: HWND,
+    pub radio_close_minimize: HWND,
+    pub radio_close_exit: HWND,
+    pub settings_group_startup: HWND,
     pub autostart_check: HWND,
-    /// 启动后自动连接上次成功配置的开关（默认关闭）。
     pub auto_connect_check: HWND,
-    /// 静默启动开关：开机或手动启动直接常驻托盘，不弹出主窗口（默认开启）。
     pub silent_start_check: HWND,
-    /// 软件数据目录标签、只读路径、更改/恢复默认按钮与说明。
+    pub settings_group_advanced: HWND,
     pub label_cache_dir: HWND,
     pub cache_dir_edit: HWND,
     pub cache_browse: HWND,
     pub cache_reset: HWND,
-    pub hint_cache: HWND,
-    pub connect: HWND,
-    pub save_profile: HWND,
-    pub hint_connect: HWND,
-    pub label_status: HWND,
-    pub status_edit: HWND,
-    /// 常显许可栏：WinFsp 完整版权句（只读静态，无 WS_TABSTOP）。
+    pub settings_status: HWND,
+    /// 关于与许可：摘要视图 + 完整声明二级视图。
+    pub about_card: HWND,
+    pub about_app_name: HWND,
+    pub about_tagline: HWND,
+    pub about_repo_link: HWND,
+    pub about_author_link: HWND,
     pub license_copyright: HWND,
-    /// 常显许可栏：WinFsp 官方仓库 URL（只读静态 + SS_NOTIFY，可点击；无 WS_TABSTOP）。
     pub license_url: HWND,
-    /// 常显许可栏：WinWebDAV 自身源码 MIT、发行二进制还包含 LGPL-3.0-only 组件（只读静态，无 WS_TABSTOP）。
     pub license_note: HWND,
-    /// 常显许可栏：WinFsp 是独立第三方组件，完整许可证与第三方声明见安装目录（只读静态，无 WS_TABSTOP）。
     pub license_third_party: HWND,
+    pub about_license_btn: HWND,
+    pub about_detail: HWND,
+    pub about_license_back: HWND,
+    /// 底部一行全局状态与「查看详情」。
+    pub status_edit: HWND,
+    pub details_btn: HWND,
 }
 
 impl Controls {
     /// 全部控件句柄，供统一设置字体等操作使用。
     pub fn handles(&self) -> [HWND; 65] {
         [
-            self.caption,
-            self.nav_home,
-            self.nav_mount,
-            self.nav_settings,
-            self.nav_about,
-            self.page_title,
-            self.page_subtitle,
-            self.mount_summary,
-            self.group_preferences,
-            self.label_language,
-            self.language_combo,
-            self.label_close_section,
-            self.radio_close_ask,
-            self.radio_close_minimize,
-            self.radio_close_exit,
-            self.hint_preferences,
-            self.about_card,
-            self.about_repo_link,
-            self.about_author_link,
-            self.about_rs_link,
-            self.about_detail,
-            self.group_drives,
-            self.list,
-            self.refresh,
-            self.disconnect,
-            self.open_explorer,
-            self.hint_drive,
-            self.group_settings,
-            self.label_profile,
-            self.profile_combo,
-            self.new_profile,
-            self.delete_profile,
-            self.label_name,
-            self.name_edit,
-            self.hint_name,
-            self.label_url,
-            self.url_edit,
-            self.hint_url,
-            self.label_drive,
-            self.drive_combo,
-            self.hint_drive_mode,
-            self.label_mode,
-            self.mode_combo,
-            self.label_username,
-            self.username_edit,
-            self.label_password,
-            self.password_edit,
-            self.remember_check,
-            self.autostart_check,
-            self.auto_connect_check,
-            self.silent_start_check,
-            self.label_cache_dir,
-            self.cache_dir_edit,
-            self.cache_browse,
-            self.cache_reset,
-            self.hint_cache,
-            self.connect,
-            self.save_profile,
-            self.hint_connect,
-            self.label_status,
-            self.status_edit,
-            self.license_copyright,
-            self.license_url,
-            self.license_note,
-            self.license_third_party,
+            self.caption, self.nav_home, self.nav_mount, self.nav_settings, self.nav_about,
+            self.page_title, self.mount_summary, self.group_drives, self.list, self.refresh,
+            self.disconnect, self.open_explorer, self.mount_status, self.group_settings,
+            self.label_profile, self.profile_combo, self.manage_profiles, self.label_name,
+            self.name_edit, self.label_url, self.url_edit, self.label_drive, self.drive_combo,
+            self.label_username, self.username_edit, self.label_password, self.password_edit,
+            self.remember_check, self.connect, self.save_profile, self.home_status,
+            self.group_preferences, self.settings_group_general, self.label_language,
+            self.language_combo, self.label_mode, self.mode_combo, self.label_close_section,
+            self.radio_close_ask, self.radio_close_minimize, self.radio_close_exit,
+            self.settings_group_startup, self.autostart_check, self.auto_connect_check,
+            self.silent_start_check, self.settings_group_advanced, self.label_cache_dir,
+            self.cache_dir_edit, self.cache_browse, self.cache_reset, self.settings_status,
+            self.about_card, self.about_app_name, self.about_tagline, self.about_repo_link,
+            self.about_author_link, self.license_copyright, self.license_url, self.license_note,
+            self.license_third_party, self.about_license_btn, self.about_detail,
+            self.about_license_back, self.status_edit, self.details_btn,
         ]
     }
 }
@@ -240,598 +190,163 @@ pub fn init_common_controls() -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn create_child(
-    parent: HWND,
-    hinstance: HINSTANCE,
-    class_name: &str,
-    text: &str,
-    style: u32,
-    ex_style: u32,
-    id: u16,
-    rect: Rect,
-    height_override: Option<i32>,
+    parent: HWND, hinstance: HINSTANCE, class_name: &str, text: &str, style: u32,
+    ex_style: u32, id: u16, rect: Rect, height_override: Option<i32>,
 ) -> HWND {
     let class_w = to_wide(class_name);
     let text_w = to_wide(text);
     let height = height_override.unwrap_or(rect.h);
     // SAFETY: 所有字符串在调用期间存活；parent/hinstance 来自当前 UI 线程已创建的窗口。
     unsafe {
-        CreateWindowExW(
-            ex_style,
-            class_w.as_ptr(),
-            text_w.as_ptr(),
-            style,
-            rect.x,
-            rect.y,
-            rect.w,
-            height,
-            parent,
-            id as usize as *mut core::ffi::c_void,
-            hinstance,
-            std::ptr::null(),
-        )
+        CreateWindowExW(ex_style, class_w.as_ptr(), text_w.as_ptr(), style, rect.x, rect.y,
+            rect.w, height, parent, id as usize as *mut core::ffi::c_void, hinstance,
+            std::ptr::null())
     }
 }
 
 /// 按布局创建全部子控件，并返回句柄集合。
+///
+/// 普通按钮统一 owner-draw（主/次/文字/危险四级由 theme 决定）；导航也是 owner-draw BUTTON，
+/// 但绘制为无边框列表项。复选框与单选保留系统原生交互与无障碍行为。
 pub fn create_controls(parent: HWND, hinstance: HINSTANCE, layout: &Layout) -> Controls {
     let base = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
     let tab = base | WS_TABSTOP;
     let edit_style = tab | (ES_LEFT as u32) | (ES_AUTOHSCROLL as u32);
     let edit_ex = WS_EX_CLIENTEDGE;
     let text_style = base | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX;
-    // 所有普通按钮统一 BS_OWNERDRAW：由 theme 模块按霜蓝线稿风格绘制圆角主/次按钮，
-    // 仍保留原生 BUTTON 的消息、焦点、启用状态与 BN_CLICKED 语义。
-    let button = |text: &str, id: u16, rect: Rect, _default: bool| {
-        create_child(
-            parent,
-            hinstance,
-            "BUTTON",
-            text,
-            tab | BS_OWNERDRAW as u32,
-            0,
-            id,
-            rect,
-            None,
-        )
+    let button = |text: &str, id: u16, rect: Rect| {
+        create_child(parent, hinstance, "BUTTON", text, tab | BS_OWNERDRAW as u32, 0, id, rect, None)
     };
     let label = |text: &str, id: u16, rect: Rect| {
-        create_child(
-            parent, hinstance, "STATIC", text, text_style, 0, id, rect, None,
-        )
+        create_child(parent, hinstance, "STATIC", text, text_style, 0, id, rect, None)
+    };
+    let text_link = |text: &str, id: u16, rect: Rect| {
+        create_child(parent, hinstance, "STATIC", text, text_style | SS_NOTIFY, 0, id, rect, None)
     };
     let edit = |text: &str, id: u16, rect: Rect| {
-        create_child(
-            parent, hinstance, "EDIT", text, edit_style, edit_ex, id, rect, None,
-        )
+        create_child(parent, hinstance, "EDIT", text, edit_style, edit_ex, id, rect, None)
+    };
+    let check = |text: &str, id: u16, rect: Rect| {
+        create_child(parent, hinstance, "BUTTON", text, tab | (BS_AUTOCHECKBOX as u32), 0, id, rect, None)
+    };
+    let radio = |text: &str, id: u16, rect: Rect| {
+        create_child(parent, hinstance, "BUTTON", text, tab | (BS_RADIOBUTTON as u32), 0, id, rect, None)
+    };
+    let combo_style = tab | WS_VSCROLL | (CBS_DROPDOWNLIST as u32) | (CBS_HASSTRINGS as u32);
+    let combo = |id: u16, rect: Rect| {
+        create_child(parent, hinstance, "COMBOBOX", "", combo_style, 0, id, rect, Some(layout.combo_total_h))
     };
 
     let caption = label("WinWebDAV", IDC_CAPTION, layout.caption);
-    let nav = |text: &str, id: u16, rect: Rect| {
-        create_child(
-            parent,
-            hinstance,
-            "BUTTON",
-            text,
-            tab | (BS_OWNERDRAW as u32),
-            0,
-            id,
-            rect,
-            None,
-        )
-    };
-    let nav_home = nav(i18n::t("nav.home"), IDC_NAV_HOME, layout.nav_home);
-    let nav_mount = nav(i18n::t("nav.mount"), IDC_NAV_MOUNT, layout.nav_mount);
-    let nav_settings = nav(
-        i18n::t("nav.settings"),
-        IDC_NAV_SETTINGS,
-        layout.nav_settings,
-    );
-    let nav_about = nav(i18n::t("nav.about"), IDC_NAV_ABOUT, layout.nav_about);
-    let page_title = label(
-        i18n::t("page.home.title"),
-        IDC_PAGE_TITLE,
-        layout.page_title,
-    );
-    let page_subtitle = label("", IDC_PAGE_SUBTITLE, layout.page_subtitle);
-    let group_drives = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.group.drives"),
-        base | BS_OWNERDRAW as u32,
-        0,
-        IDC_GROUP_DRIVES,
-        layout.group_drives,
-        None,
-    );
+    // 一级导航与关于入口都使用同一 owner-draw BUTTON；样式由 theme::draw_nav 统一绘制。
+    let nav_home = button(i18n::t("nav.home"), IDC_NAV_HOME, layout.nav_home);
+    let nav_mount = button(i18n::t("nav.mount"), IDC_NAV_MOUNT, layout.nav_mount);
+    let nav_settings = button(i18n::t("nav.settings"), IDC_NAV_SETTINGS, layout.nav_settings);
+    let nav_about = button(i18n::t("nav.about"), IDC_NAV_ABOUT, layout.nav_about);
+    let page_title = label(i18n::t("page.home.title"), IDC_PAGE_TITLE, layout.page_title);
+
+    // ---------- 已挂载 ----------
+    let group_drives = create_child(parent, hinstance, "BUTTON", i18n::t("win.group.drives"),
+        base | BS_OWNERDRAW as u32, 0, IDC_GROUP_DRIVES, layout.group_drives, None);
     let list_style = tab | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER;
-    let list = create_child(
-        parent,
-        hinstance,
-        "SysListView32",
-        "",
-        list_style,
-        WS_EX_CLIENTEDGE,
-        IDC_DRIVE_LIST,
-        layout.list,
-        None,
-    );
+    let list = create_child(parent, hinstance, "SysListView32", "", list_style, WS_EX_CLIENTEDGE,
+        IDC_DRIVE_LIST, layout.list, None);
     // SAFETY: list 为刚创建的 ListView；仅发送窗口消息设置扩展样式。
     unsafe {
-        SendMessageW(
-            list,
-            LVM_SETEXTENDEDLISTVIEWSTYLE,
-            0,
-            (LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER) as LPARAM,
-        );
+        SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
+            (LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER) as LPARAM);
     }
-    let mount_summary = label(
-        i18n::t("win.mount_summary.initial"),
-        IDC_MOUNT_SUMMARY,
-        layout.mount_summary,
-    );
-    let refresh = button(i18n::t("win.refresh"), IDC_REFRESH, layout.refresh, false);
-    let disconnect = button(
-        i18n::t("win.disconnect"),
-        IDC_DISCONNECT,
-        layout.disconnect,
-        false,
-    );
-    let open_explorer = button(
-        i18n::t("win.open_explorer"),
-        IDC_OPEN_EXPLORER,
-        layout.open_explorer,
-        false,
-    );
-    let hint_drive = label(i18n::t("win.hint.drive"), IDC_HINT_DRIVE, layout.hint_drive);
+    let mount_summary = label(i18n::t("win.mount_summary.initial"), IDC_MOUNT_SUMMARY, layout.mount_summary);
+    let refresh = button(i18n::t("win.refresh"), IDC_REFRESH, layout.refresh);
+    let disconnect = button(i18n::t("win.disconnect"), IDC_DISCONNECT, layout.disconnect);
+    let open_explorer = button(i18n::t("win.open_explorer"), IDC_OPEN_EXPLORER, layout.open_explorer);
+    let mount_status = label("", IDC_MOUNT_STATUS, layout.mount_status);
 
-    let group_settings = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.group.settings"),
-        base | BS_OWNERDRAW as u32,
-        0,
-        IDC_GROUP_SETTINGS,
-        layout.group_settings,
-        None,
-    );
-    let label_profile = label(
-        i18n::t("win.label.profile"),
-        IDC_LABEL_PROFILE,
-        layout.label_profile,
-    );
-    let combo_style = tab | WS_VSCROLL | (CBS_DROPDOWNLIST as u32) | (CBS_HASSTRINGS as u32);
-    let profile_combo = create_child(
-        parent,
-        hinstance,
-        "COMBOBOX",
-        "",
-        combo_style,
-        0,
-        IDC_PROFILE_COMBO,
-        layout.profile_combo,
-        Some(layout.combo_total_h),
-    );
-    let new_profile = button(
-        i18n::t("win.new_profile"),
-        IDC_NEW_PROFILE,
-        layout.new_profile,
-        false,
-    );
-    let delete_profile = button(
-        i18n::t("win.delete_profile"),
-        IDC_DELETE_PROFILE,
-        layout.delete_profile,
-        false,
-    );
+    // ---------- 连接 ----------
+    let group_settings = create_child(parent, hinstance, "BUTTON", i18n::t("win.group.settings"),
+        base | BS_OWNERDRAW as u32, 0, IDC_GROUP_SETTINGS, layout.group_settings, None);
+    let label_profile = label(i18n::t("win.label.profile"), IDC_LABEL_PROFILE, layout.label_profile);
+    let profile_combo = combo(IDC_PROFILE_COMBO, layout.profile_combo);
+    let manage_profiles = button(i18n::t("win.manage_profiles"), IDC_MANAGE_PROFILES, layout.manage_profiles);
     let label_name = label(i18n::t("win.label.name"), IDC_LABEL_NAME, layout.label_name);
     let name_edit = edit("", IDC_NAME_EDIT, layout.name_edit);
-    let hint_name = label(i18n::t("win.hint.name"), IDC_HINT_NAME, layout.hint_name);
     let label_url = label(i18n::t("win.label.url"), IDC_LABEL_URL, layout.label_url);
     let url_edit = edit("", IDC_URL_EDIT, layout.url_edit);
-    let hint_url = label(i18n::t("win.hint.url"), IDC_HINT_URL, layout.hint_url);
-    let label_drive = label(
-        i18n::t("win.label.drive"),
-        IDC_LABEL_DRIVE,
-        layout.label_drive,
-    );
-    let drive_combo = create_child(
-        parent,
-        hinstance,
-        "COMBOBOX",
-        "",
-        combo_style,
-        0,
-        IDC_DRIVE_COMBO,
-        layout.drive_combo,
-        Some(layout.combo_total_h),
-    );
-    let hint_drive_mode = label(
-        i18n::t("win.hint.drive_mode"),
-        IDC_HINT_DRIVE_MODE,
-        layout.hint_drive_mode,
-    );
-    let label_mode = label(i18n::t("win.label.mode"), IDC_LABEL_MODE, layout.label_mode);
-    let mode_combo = create_child(
-        parent,
-        hinstance,
-        "COMBOBOX",
-        "",
-        combo_style,
-        0,
-        IDC_MODE_COMBO,
-        layout.mode_combo,
-        Some(layout.combo_total_h),
-    );
-    let label_username = label(
-        i18n::t("win.label.username"),
-        IDC_LABEL_USERNAME,
-        layout.label_username,
-    );
+    let label_drive = label(i18n::t("win.label.drive"), IDC_LABEL_DRIVE, layout.label_drive);
+    let drive_combo = combo(IDC_DRIVE_COMBO, layout.drive_combo);
+    let label_username = label(i18n::t("win.label.username"), IDC_LABEL_USERNAME, layout.label_username);
     let username_edit = edit("", IDC_USERNAME_EDIT, layout.username_edit);
-    let label_password = label(
-        i18n::t("win.label.password"),
-        IDC_LABEL_PASSWORD,
-        layout.label_password,
-    );
-    let password_edit = create_child(
-        parent,
-        hinstance,
-        "EDIT",
-        "",
-        edit_style | (ES_PASSWORD as u32),
-        edit_ex,
-        IDC_PASSWORD_EDIT,
-        layout.password_edit,
-        None,
-    );
-    let remember_check = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.remember"),
-        tab | (BS_AUTOCHECKBOX as u32),
-        0,
-        IDC_REMEMBER_CHECK,
-        layout.remember_check,
-        None,
-    );
-    let autostart_check = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.autostart"),
-        tab | (BS_AUTOCHECKBOX as u32),
-        0,
-        IDC_AUTOSTART_CHECK,
-        layout.autostart_check,
-        None,
-    );
-    let auto_connect_check = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.auto_connect"),
-        tab | (BS_AUTOCHECKBOX as u32),
-        0,
-        IDC_AUTO_CONNECT_CHECK,
-        layout.auto_connect_check,
-        None,
-    );
-    let silent_start_check = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.silent_start"),
-        tab | (BS_AUTOCHECKBOX as u32),
-        0,
-        IDC_SILENT_START_CHECK,
-        layout.silent_start_check,
-        None,
-    );
-    let group_preferences = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.group.preferences"),
-        base | BS_OWNERDRAW as u32,
-        0,
-        IDC_GROUP_PREFERENCES,
-        layout.group_preferences,
-        None,
-    );
-    let label_language = label(
-        i18n::t("win.label.language"),
-        IDC_LABEL_LANGUAGE,
-        layout.label_language,
-    );
-    let language_combo = create_child(
-        parent,
-        hinstance,
-        "COMBOBOX",
-        "",
-        combo_style,
-        0,
-        IDC_LANGUAGE_COMBO,
-        layout.language_combo,
-        Some(layout.combo_total_h),
-    );
-    let label_close_section = label(
-        i18n::t("win.label.close_section"),
-        IDC_LABEL_CLOSE_SECTION,
-        layout.label_close_section,
-    );
-    let radio = |text: &str, id: u16, rect: Rect| {
-        create_child(
-            parent,
-            hinstance,
-            "BUTTON",
-            text,
-            tab | (BS_RADIOBUTTON as u32),
-            0,
-            id,
-            rect,
-            None,
-        )
-    };
-    let radio_close_ask = radio(
-        i18n::t("win.radio.close_ask"),
-        IDC_RADIO_CLOSE_ASK,
-        layout.radio_close_ask,
-    );
-    let radio_close_minimize = radio(
-        i18n::t("win.radio.close_minimize"),
-        IDC_RADIO_CLOSE_MINIMIZE,
-        layout.radio_close_minimize,
-    );
-    let radio_close_exit = radio(
-        i18n::t("win.radio.close_exit"),
-        IDC_RADIO_CLOSE_EXIT,
-        layout.radio_close_exit,
-    );
-    let label_cache_dir = label(
-        i18n::t("win.label.cache_dir"),
-        IDC_LABEL_CACHE_DIR,
-        layout.label_cache_dir,
-    );
+    let label_password = label(i18n::t("win.label.password"), IDC_LABEL_PASSWORD, layout.label_password);
+    let password_edit = create_child(parent, hinstance, "EDIT", "",
+        edit_style | (ES_PASSWORD as u32), edit_ex, IDC_PASSWORD_EDIT, layout.password_edit, None);
+    let remember_check = check(i18n::t("win.remember"), IDC_REMEMBER_CHECK, layout.remember_check);
+    let connect = button(i18n::t("win.connect"), IDC_CONNECT, layout.connect);
+    let save_profile = button(i18n::t("win.save_profile"), IDC_SAVE_PROFILE, layout.save_profile);
+    let home_status = label("", IDC_HOME_STATUS, layout.home_status);
+
+    // ---------- 设置：三组标题 + 对应控件 ----------
+    // 卡片本身不绘制总标题，三个分组标题由静态文本承担，避免第四层标题叠加。
+    let group_preferences = create_child(parent, hinstance, "BUTTON", "",
+        base | BS_OWNERDRAW as u32, 0, IDC_GROUP_PREFERENCES, layout.group_preferences, None);
+    let settings_group_general = label(i18n::t("win.settings.general"), IDC_SETTINGS_GROUP_GENERAL, layout.settings_group_general);
+    let label_language = label(i18n::t("win.label.language"), IDC_LABEL_LANGUAGE, layout.label_language);
+    let language_combo = combo(IDC_LANGUAGE_COMBO, layout.language_combo);
+    let label_mode = label(i18n::t("win.label.mode"), IDC_LABEL_MODE, layout.label_mode);
+    let mode_combo = combo(IDC_MODE_COMBO, layout.mode_combo);
+    let label_close_section = label(i18n::t("win.label.close_section"), IDC_LABEL_CLOSE_SECTION, layout.label_close_section);
+    let radio_close_ask = radio(i18n::t("win.radio.close_ask"), IDC_RADIO_CLOSE_ASK, layout.radio_close_ask);
+    let radio_close_minimize = radio(i18n::t("win.radio.close_minimize"), IDC_RADIO_CLOSE_MINIMIZE, layout.radio_close_minimize);
+    let radio_close_exit = radio(i18n::t("win.radio.close_exit"), IDC_RADIO_CLOSE_EXIT, layout.radio_close_exit);
+    let settings_group_startup = label(i18n::t("win.settings.startup"), IDC_SETTINGS_GROUP_STARTUP, layout.settings_group_startup);
+    let autostart_check = check(i18n::t("win.autostart"), IDC_AUTOSTART_CHECK, layout.autostart_check);
+    let auto_connect_check = check(i18n::t("win.auto_connect"), IDC_AUTO_CONNECT_CHECK, layout.auto_connect_check);
+    let silent_start_check = check(i18n::t("win.silent_start"), IDC_SILENT_START_CHECK, layout.silent_start_check);
+    let settings_group_advanced = label(i18n::t("win.settings.advanced"), IDC_SETTINGS_GROUP_ADVANCED, layout.settings_group_advanced);
+    let label_cache_dir = label(i18n::t("win.label.cache_dir"), IDC_LABEL_CACHE_DIR, layout.label_cache_dir);
     let cache_style = tab | (ES_LEFT as u32) | (ES_AUTOHSCROLL as u32) | (ES_READONLY as u32);
-    let cache_dir_edit = create_child(
-        parent,
-        hinstance,
-        "EDIT",
-        "",
-        cache_style,
-        WS_EX_CLIENTEDGE,
-        IDC_CACHE_DIR_EDIT,
-        layout.cache_dir_edit,
-        None,
-    );
-    let cache_browse = button(
-        i18n::t("win.cache.browse"),
-        IDC_CACHE_BROWSE,
-        layout.cache_browse,
-        false,
-    );
-    let cache_reset = button(
-        i18n::t("win.cache.reset"),
-        IDC_CACHE_RESET,
-        layout.cache_reset,
-        false,
-    );
-    let hint_cache = label(i18n::t("win.hint.cache"), IDC_HINT_CACHE, layout.hint_cache);
-    let hint_preferences = label(
-        i18n::t("win.hint.preferences"),
-        IDC_HINT_PREFERENCES,
-        layout.hint_preferences,
-    );
-    let connect = button(i18n::t("win.connect"), IDC_CONNECT, layout.connect, true);
-    let save_profile = button(
-        i18n::t("win.save_profile"),
-        IDC_SAVE_PROFILE,
-        layout.save_profile,
-        false,
-    );
-    let hint_connect = label(
-        i18n::t("win.hint.connect"),
-        IDC_HINT_CONNECT,
-        layout.hint_connect,
-    );
+    let cache_dir_edit = create_child(parent, hinstance, "EDIT", "", cache_style, WS_EX_CLIENTEDGE,
+        IDC_CACHE_DIR_EDIT, layout.cache_dir_edit, None);
+    let cache_browse = button(i18n::t("win.cache.browse"), IDC_CACHE_BROWSE, layout.cache_browse);
+    let cache_reset = button(i18n::t("win.cache.reset"), IDC_CACHE_RESET, layout.cache_reset);
+    let settings_status = label("", IDC_SETTINGS_STATUS, layout.settings_status);
 
-    let label_status = label(
-        i18n::t("win.label.status"),
-        IDC_LABEL_STATUS,
-        layout.label_status,
-    );
-    let status_style = tab
-        | WS_VSCROLL
-        | (ES_MULTILINE as u32)
-        | (ES_READONLY as u32)
-        | (ES_LEFT as u32)
-        | (ES_AUTOVSCROLL as u32)
-        | (ES_NOHIDESEL as u32);
-    let status_edit = create_child(
-        parent,
-        hinstance,
-        "EDIT",
-        "",
-        status_style,
-        0,
-        IDC_STATUS_EDIT,
-        layout.status_edit,
-        None,
-    );
+    // ---------- 关于与许可 ----------
+    let about_card = create_child(parent, hinstance, "BUTTON", "",
+        base | BS_OWNERDRAW as u32, 0, IDC_ABOUT_CARD, layout.about_card, None);
+    let about_app_name = label("", IDC_ABOUT_APP_NAME, layout.about_app_name);
+    let about_tagline = label(i18n::t("page.about.subtitle"), IDC_ABOUT_TAGLINE, layout.about_tagline);
+    let about_repo_link = text_link(about::project_repo_link_text(), IDC_ABOUT_REPO_LINK, layout.about_repo_link);
+    let about_author_link = text_link(about::author_github_link_text(), IDC_ABOUT_AUTHOR_LINK, layout.about_author_link);
+    let license_copyright = label(WINFSP_COPYRIGHT_NOTICE, IDC_LICENSE_COPYRIGHT, layout.license_copyright);
+    let license_url = text_link(WINFSP_PROJECT_URL, IDC_LICENSE_URL, layout.license_url);
+    let license_note = label(crate::license::license_brief_note(), IDC_LICENSE_NOTE, layout.license_note);
+    let license_third_party = label(crate::license::license_third_party_note(), IDC_LICENSE_THIRD_PARTY, layout.license_third_party);
+    let about_license_btn = button(i18n::t("win.about.license_btn"), IDC_ABOUT_LICENSE_BTN, layout.about_license_btn);
+    let about_license_back = button(i18n::t("win.about.license_back"), IDC_ABOUT_LICENSE_BACK, layout.about_license_back);
+    let detail_style = tab | WS_VSCROLL | (ES_MULTILINE as u32) | (ES_READONLY as u32)
+        | (ES_LEFT as u32) | (ES_AUTOVSCROLL as u32) | (ES_NOHIDESEL as u32);
+    let about_detail = create_child(parent, hinstance, "EDIT", "", detail_style, 0,
+        IDC_ABOUT_DETAIL, layout.about_detail, None);
 
-    // 主窗口底部常显许可栏（t8 验收缺口 + 独立评审 BLK-02 文案修订）：四行只读 STATIC，始终随主窗口可见，
-    // 无需登录/联网。创建时不带 WS_TABSTOP：不进入 Tab 顺序、不抢焦点；
-    // SS_NOPREFIX 确保版权句中的 & 等字符原样显示（当前句无 &，仍防御性保留）。
-    let license_copyright = label(
-        WINFSP_COPYRIGHT_NOTICE,
-        IDC_LICENSE_COPYRIGHT,
-        layout.license_copyright,
-    );
-    // URL 使用固定 HTTPS 官方常量作为窗口文本；SS_NOTIFY 使鼠标点击发送 STN_CLICKED(BN_CLICKED=0)。
-    let license_url = create_child(
-        parent,
-        hinstance,
-        "STATIC",
-        WINFSP_PROJECT_URL,
-        text_style | SS_NOTIFY,
-        0,
-        IDC_LICENSE_URL,
-        layout.license_url,
-        None,
-    );
-    // 说明拆为两行单行静态文本：第一行区分自身源码 MIT 与发行二进制含 LGPL-3.0-only 组件；
-    // 第二行说明 WinFsp 独立第三方与安装目录完整声明。两行都没有 WS_TABSTOP/SS_NOTIFY。
-    let license_note = label(
-        crate::license::license_brief_note(),
-        IDC_LICENSE_NOTE,
-        layout.license_note,
-    );
-    let license_third_party = label(
-        crate::license::license_third_party_note(),
-        IDC_LICENSE_THIRD_PARTY,
-        layout.license_third_party,
-    );
-    // 关于页固定 HTTPS 链接：蓝色 SS_NOTIFY 只读静态文本；仅真实鼠标点击进入命令处理。
-    let about_repo_link = create_child(
-        parent,
-        hinstance,
-        "STATIC",
-        about::project_repo_link_text(),
-        text_style | SS_NOTIFY,
-        0,
-        IDC_ABOUT_REPO_LINK,
-        layout.about_repo_link,
-        None,
-    );
-    let about_author_link = create_child(
-        parent,
-        hinstance,
-        "STATIC",
-        about::author_github_link_text(),
-        text_style | SS_NOTIFY,
-        0,
-        IDC_ABOUT_AUTHOR_LINK,
-        layout.about_author_link,
-        None,
-    );
-    let about_card = create_child(
-        parent,
-        hinstance,
-        "BUTTON",
-        i18n::t("win.group.about"),
-        base | BS_OWNERDRAW as u32,
-        0,
-        IDC_ABOUT_CARD,
-        layout.about_card,
-        None,
-    );
-    let about_rs_link = create_child(
-        parent,
-        hinstance,
-        "STATIC",
-        about::winfsp_rs_link_text(),
-        text_style | SS_NOTIFY,
-        0,
-        IDC_ABOUT_WINFSP_RS_LINK,
-        layout.about_rs_link,
-        None,
-    );
-    let detail_style = tab
-        | WS_VSCROLL
-        | (ES_MULTILINE as u32)
-        | (ES_READONLY as u32)
-        | (ES_LEFT as u32)
-        | (ES_AUTOVSCROLL as u32)
-        | (ES_NOHIDESEL as u32);
-    let about_detail = create_child(
-        parent,
-        hinstance,
-        "EDIT",
-        "",
-        detail_style,
-        0,
-        IDC_ABOUT_DETAIL,
-        layout.about_detail,
-        None,
-    );
-
-    // BS_GROUPBOX 仅用于绘制边框与标题，必须位于内部控件下方。
-    // 子窗口按创建顺序自上而下排列，因此分组框虽然先创建以占位，创建完毕后要显式移到同级 Z 序底部；
-    // 否则分组框会覆盖其后创建的列表、输入框、下拉框和按钮（窗口句柄都存在且可点击测试，但实际不可见）。
-    send_groupbox_to_bottom(group_drives);
-    send_groupbox_to_bottom(group_settings);
-    send_groupbox_to_bottom(group_preferences);
-    send_groupbox_to_bottom(about_card);
+    // ---------- 底部一行全局状态（不进入 Tab 顺序） + 查看详情 ----------
+    let status_style = base | (ES_READONLY as u32) | (ES_LEFT as u32) | (ES_AUTOHSCROLL as u32);
+    let status_edit = create_child(parent, hinstance, "EDIT", "", status_style, 0,
+        IDC_STATUS_EDIT, layout.status_edit, None);
+    let details_btn = button(i18n::t("win.details"), IDC_DETAILS_BTN, layout.details_btn);
 
     Controls {
-        caption,
-        nav_home,
-        nav_mount,
-        nav_settings,
-        nav_about,
-        page_title,
-        page_subtitle,
-        mount_summary,
-        group_preferences,
-        label_language,
-        language_combo,
-        label_close_section,
-        radio_close_ask,
-        radio_close_minimize,
-        radio_close_exit,
-        hint_preferences,
-        about_card,
-        about_repo_link,
-        about_author_link,
-        about_rs_link,
-        about_detail,
-        group_drives,
-        list,
-        refresh,
-        disconnect,
-        open_explorer,
-        hint_drive,
-        group_settings,
-        label_profile,
-        profile_combo,
-        new_profile,
-        delete_profile,
-        label_name,
-        name_edit,
-        hint_name,
-        label_url,
-        url_edit,
-        hint_url,
-        label_drive,
-        drive_combo,
-        hint_drive_mode,
-        label_mode,
-        mode_combo,
-        label_username,
-        username_edit,
-        label_password,
-        password_edit,
-        remember_check,
-        autostart_check,
-        auto_connect_check,
-        silent_start_check,
-        label_cache_dir,
-        cache_dir_edit,
-        cache_browse,
-        cache_reset,
-        hint_cache,
-        connect,
-        save_profile,
-        hint_connect,
-        label_status,
-        status_edit,
-        license_copyright,
-        license_url,
-        license_note,
-        license_third_party,
+        caption, nav_home, nav_mount, nav_settings, nav_about, page_title,
+        mount_summary, group_drives, list, refresh, disconnect, open_explorer, mount_status,
+        group_settings, label_profile, profile_combo, manage_profiles, label_name, name_edit,
+        label_url, url_edit, label_drive, drive_combo, label_username, username_edit,
+        label_password, password_edit, remember_check, connect, save_profile, home_status,
+        group_preferences, settings_group_general, label_language, language_combo, label_mode,
+        mode_combo, label_close_section, radio_close_ask, radio_close_minimize, radio_close_exit,
+        settings_group_startup, autostart_check, auto_connect_check, silent_start_check,
+        settings_group_advanced, label_cache_dir, cache_dir_edit, cache_browse, cache_reset,
+        settings_status, about_card, about_app_name, about_tagline, about_repo_link,
+        about_author_link, license_copyright, license_url, license_note, license_third_party,
+        about_license_btn, about_detail, about_license_back, status_edit, details_btn,
     }
 }
 
@@ -1097,6 +612,7 @@ pub fn is_visible(hwnd: HWND) -> bool {
 }
 
 /// 将仅作分组边框的 GROUPBOX 放到同级控件 Z 序底部，确保内部控件可见并可响应命中测试。
+#[allow(dead_code)]
 fn send_groupbox_to_bottom(hwnd: HWND) {
     if hwnd.is_null() {
         return;
@@ -1112,6 +628,109 @@ fn send_groupbox_to_bottom(hwnd: HWND) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
+    }
+}
+
+/// 客户区像素尺寸对应的整窗尺寸（含标题栏与可缩放边框，使用指定 DPI）。
+pub fn window_size_for_client(style: u32, ex_style: u32, dpi: u32, client_w: i32, client_h: i32) -> (i32, i32) {
+    let dpi = dpi.max(48);
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: client_w.max(1),
+        bottom: client_h.max(1),
+    };
+    // SAFETY: rc 是有效输入输出矩形；样式与本应用主窗口一致。
+    let ok = unsafe { AdjustWindowRectExForDpi(&mut rc, style, 0, ex_style, dpi) };
+    if ok == 0 {
+        // 旧系统没有 ForDpi 版本时退回按线程 DPI 计算的旧 API。
+        // SAFETY: rc 仍是有效输入输出矩形。
+        unsafe {
+            let _ = AdjustWindowRectEx(&mut rc, style, 0, ex_style);
+        }
+    }
+    ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
+}
+
+/// 处理 WM_GETMINMAXINFO：把最小跟踪尺寸设为能容纳最小客户区（MIN_CLIENT_WIDTH×MIN_CLIENT_HEIGHT DIP）
+/// 的整窗尺寸。窗口可继续放大/最大化，但不能被拖到小于最小客户区的尺寸。
+pub fn enforce_min_track_size(hwnd: HWND, lparam: LPARAM) {
+    if lparam == 0 {
+        return;
+    }
+    // SAFETY: lParam 来自 WM_GETMINMAXINFO，是指向系统 MINMAXINFO 的有效可写指针；仅在本次调用内使用。
+    let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
+    // SAFETY: GetDpiForWindow/GetDpiForSystem 只读；创建早期 GetDpiForWindow 可能返回 0，退回系统 DPI。
+    let mut dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi < 48 {
+        dpi = unsafe { GetDpiForSystem() };
+    }
+    if dpi < 48 {
+        dpi = 96;
+    }
+    let min_cw = scale(MIN_CLIENT_WIDTH, dpi);
+    let min_ch = scale(MIN_CLIENT_HEIGHT, dpi);
+    let (min_w, min_h) = window_size_for_client(
+        crate::ui::WINDOW_STYLE,
+        crate::ui::WINDOW_EX_STYLE,
+        dpi,
+        min_cw,
+        min_ch,
+    );
+    info.ptMinTrackSize.x = info.ptMinTrackSize.x.max(min_w);
+    info.ptMinTrackSize.y = info.ptMinTrackSize.y.max(min_h);
+    info.ptMaxTrackSize.x = info.ptMaxTrackSize.x.max(info.ptMinTrackSize.x);
+    info.ptMaxTrackSize.y = info.ptMaxTrackSize.y.max(info.ptMinTrackSize.y);
+}
+
+/// 创建页面标题字体（16pt 半粗，按 DPI 缩放，ClearType）。失败时返回空指针。
+pub fn create_page_title_font(dpi: u32) -> HFONT {
+    create_font(dpi, 16, 600)
+}
+
+/// 在「管理配置…」按钮下方弹出原生菜单，返回被选中的命令 ID（0 表示取消）。
+///
+/// 必须在 AppState 借用之外调用：TrackPopupMenu 的模态循环会派发消息并重入窗口过程。
+pub fn show_profile_menu(owner: HWND, anchor: HWND, can_delete: bool) -> u32 {
+    // SAFETY: CreatePopupMenu 返回空句柄表示失败，此时不调用任何菜单 API。
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return 0;
+    }
+    let add = |id: u32, text: &str, enabled: bool| {
+        let wide = to_wide(text);
+        let flags = MF_STRING | if enabled { 0 } else { MF_DISABLED | MF_GRAYED };
+        // SAFETY: wide 在调用期间以 NUL 结尾；AppendMenuW 复制字符串内容。
+        unsafe { AppendMenuW(menu, flags, id as usize, wide.as_ptr()) != 0 }
+    };
+    let _ = add(IDM_PROFILE_NEW, i18n::t("win.menu.new_profile"), true);
+    let _ = add(IDM_PROFILE_DELETE, i18n::t("win.menu.delete_profile"), can_delete);
+    let mut rc: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: anchor 为「管理配置…」按钮句柄；GetWindowRect 只读其屏幕矩形。
+    unsafe {
+        let _ = GetWindowRect(anchor, &mut rc);
+        let _ = SetForegroundWindow(owner);
+    }
+    // SAFETY: menu 在调用期间存活；TPM_RETURNCMD 使返回值即命令 ID，不发送 WM_COMMAND。
+    let command = unsafe {
+        TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            rc.left, rc.bottom + 2, 0, owner, std::ptr::null())
+    };
+    // SAFETY: 销毁本次弹出的菜单；PostMessageW(WM_NULL) 唤醒消息循环收尾。
+    unsafe {
+        DestroyMenu(menu);
+        let _ = PostMessageW(owner, WM_NULL, 0, 0);
+    }
+    command.max(0) as u32
+}
+
+/// 显示只读详情对话框（长错误/完整提示）。必须在 AppState 借用之外调用。
+pub fn show_details(owner: HWND, title: &str, text: &str) {
+    let title_w = to_wide(title);
+    let text_w = to_wide(text);
+    // SAFETY: 两个宽字符串在调用期间存活且 NUL 结尾；调用方不持有 AppState 借用。
+    unsafe {
+        MessageBoxW(owner, text_w.as_ptr(), title_w.as_ptr(), MB_OK | MB_ICONINFORMATION);
     }
 }
 

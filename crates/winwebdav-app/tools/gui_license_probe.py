@@ -6,6 +6,8 @@
   * id=1117 完整精确 WinFsp 版权句、id=1118 官方 https 仓库 URL、id=1119 说明“自身源码 MIT / 发行二进制还包含 LGPL-3.0-only 组件 winfsp 与 winfsp-sys”、id=1120 说明“WinFsp 独立第三方 / 完整许可证与第三方声明见安装目录”；
   * 四者为主窗口直接子控件 STATIC、WS_VISIBLE、可用、无 WS_TABSTOP、实际文本逐字符一致；
   * 位于客户区内且在状态区下方；UIA 树中存在同名 Text 元素、未离屏、当前不持有键盘焦点；
+  * 关于页只展示摘要；真实点击「查看开源许可与第三方声明…」(id=1239) 打开二级视图 (id=1223) 全文，
+    验证完整声明可读、返回按钮 (id=1240) 可返回摘要；
   * 仅验证 URL 的 SS_NOTIFY 样式可点击，绝不发送点击/WM_COMMAND，不调用 ShellExecuteW，不打开浏览器或联网；
   * 隔离临时 APPDATA，正常关闭，不写真实 HKCU Run/APPDATA。
 退出码 0=PASS，1=FAIL，2=无法启动/缺参数。
@@ -100,6 +102,8 @@ def run(exe):
         check(status_hwnd != 0, "status edit id=1016 missing")
         status_rect = rel_rect(status_hwnd, main)
         status_bottom = status_rect["y"] + status_rect["h"]
+        check(status_rect["h"] <= 28, f"global status bar must be a single line (<=28px at 96 DPI): {status_rect}")
+        check(status_rect["y"] + status_rect["h"] <= ch, f"global status bar outside client: {status_rect}")
         # 四页改版：许可声明只在“关于”页可见。真实点击导航“关于”（id=1204），不点击任何链接。
         nav_about = int(base.user32.GetDlgItem(main, 1204) or 0)
         check(nav_about != 0, "nav About button id=1204 missing")
@@ -130,6 +134,30 @@ def run(exe):
             win32[str(cid)] = {"class": klass, "text": actual, "visible": True, "enabled": True, "style": hex(style), "ws_tabstop": False, "ss_notify": bool(style & SS_NOTIFY), "rect": rect, "measured_text_px": [text_w, text_h], "fits_without_clipping": True}
         check(win32["1117"]["text"] == COPYRIGHT and win32["1118"]["text"] == URL and win32["1119"]["text"] == NOTE and win32["1120"]["text"] == THIRD_PARTY_NOTE, "license oracle mismatch")
         evidence = {"client": [cw, ch], "status_bottom": status_bottom, "navigated_to_about_via_real_click": True, "win32_static": win32, "browser_or_shellexecute_invoked": False}
+
+        # 二级视图：完整开源许可与第三方声明只在点击「查看开源许可与第三方声明…」后显示。
+        license_btn = int(base.user32.GetDlgItem(main, 1239) or 0)
+        check(license_btn != 0 and bool(base.user32.IsWindowVisible(license_btn)), "About summary license button id=1239 missing/hidden")
+        back_btn = int(base.user32.GetDlgItem(main, 1240) or 0)
+        detail_hwnd = int(base.user32.GetDlgItem(main, 1223) or 0)
+        check(back_btn != 0 and detail_hwnd != 0, "license secondary view controls (1223/1240) missing")
+        check(not bool(base.user32.IsWindowVisible(detail_hwnd)), "license full text must be hidden on About summary")
+        base.user32.SendMessageW(license_btn, base.BM_CLICK, 0, 0)
+        check(base.wait_until(lambda: bool(base.user32.IsWindowVisible(detail_hwnd)) and bool(base.user32.IsWindowVisible(back_btn)), 2.0), "real click on license button did not open secondary view")
+        check(not bool(base.user32.IsWindowVisible(license_btn)), "summary license button must hide in secondary view")
+        check(not bool(base.user32.IsWindowVisible(int(base.user32.GetDlgItem(main, 1117) or 0))), "summary copyright label must hide in secondary view")
+        detail_text = base.ctrl_text(detail_hwnd, 65536)
+        check(len(detail_text) > 2000, f"license full text unexpectedly short: {len(detail_text)}")
+        for needle in ("THIRD-PARTY-NOTICES", "WinFsp", "LGPL-3.0-only", "MIT"):
+            check(needle in detail_text, f"license full text missing marker {needle!r}")
+        detail_rect = rel_rect(detail_hwnd, main)
+        back_rect = rel_rect(back_btn, main)
+        check(detail_rect["x"] >= 0 and detail_rect["y"] >= 0 and detail_rect["x"] + detail_rect["w"] <= cw and detail_rect["y"] + detail_rect["h"] <= ch, f"license detail outside client: {detail_rect}")
+        check(back_rect["y"] >= detail_rect["y"] + detail_rect["h"] and back_rect["y"] + back_rect["h"] <= ch, f"back button must sit below detail inside client: detail={detail_rect}, back={back_rect}")
+        check(detail_rect["y"] + detail_rect["h"] <= status_rect["y"] and back_rect["y"] + back_rect["h"] <= status_rect["y"], "license view must stay above global status bar")
+        base.user32.SendMessageW(back_btn, base.BM_CLICK, 0, 0)
+        check(base.wait_until(lambda: bool(base.user32.IsWindowVisible(license_btn)) and bool(base.user32.IsWindowVisible(int(base.user32.GetDlgItem(main, 1117) or 0))) and not bool(base.user32.IsWindowVisible(detail_hwnd)), 2.0), "back button did not return to About summary")
+        evidence["license_secondary_view"] = {"detail_chars": len(detail_text), "detail_rect": detail_rect, "back_rect": back_rect, "opened_and_returned": True}
 
         # 只读 UIA：主窗口真实无障碍树中必须有完整版权句/URL/说明，且未离屏、不持有焦点。
         snapshot = base.uia_snapshot(main)
@@ -162,7 +190,9 @@ def run(exe):
         check(rc == 0, f"clean exit expected 0 got {rc}")
         check(base.wait_until(lambda: not base.tray_present(main), 3.0), "tray icon not removed after clean exit")
         residual = base.list_appdata_files(appdata)
-        check(residual == [], f"license probe wrote APPDATA state: {residual}")
+        # 探针启动前在隔离数据目录预置了 silent_start=false 的基线 ui.json；关闭操作不得改写它。
+        check(residual == ["WinWebDAV/ui.json"], f"license probe left unexpected APPDATA state: {residual}")
+        check(base.seeded_ui_unchanged(appdata), "license probe modified the seeded ui.json")
         evidence["exit_code"] = rc
         evidence["appdata_residual"] = residual
         return evidence

@@ -9,6 +9,7 @@ pub const PROJECT_REPO_URL: &str = "https://github.com/qfmc7040/Win-webdav";
 /// 作者 GitHub 主页（固定 HTTPS，编译期常量）。
 pub const AUTHOR_GITHUB_URL: &str = "https://github.com/qfmc7040";
 /// winfsp / winfsp-sys Rust 绑定上游仓库。
+#[allow(dead_code)]
 pub const WINFSP_RS_URL: &str = "https://github.com/SnowflakePowered/winfsp-rs";
 /// 安装器致谢（可选链接展示在说明正文）。
 #[allow(dead_code)]
@@ -66,6 +67,7 @@ pub fn author_github_link_text() -> &'static str {
     i18n::t("about.link.author")
 }
 
+#[allow(dead_code)]
 pub fn winfsp_rs_link_text() -> &'static str {
     i18n::t("about.link.rs")
 }

@@ -15,19 +15,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DispatchMessageW, GetMessageW, GetNextDlgTabItem,
+    CreateWindowExW, DispatchMessageW, GetClientRect, GetMessageW, GetNextDlgTabItem,
     GetSystemMetrics, IsDialogMessageW, LoadCursorW, MessageBoxW, PostMessageW, RegisterClassExW,
     SendMessageW, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW, TranslateMessage, BM_CLICK,
     CB_GETDROPPEDSTATE, GWLP_USERDATA, IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SM_CXSCREEN,
     SM_CYSCREEN, SPI_GETWORKAREA, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WNDCLASSEXW,
     WS_CAPTION, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_EX_NOACTIVATE,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
 };
 use winwebdav_core::{APP_NAME, APP_VERSION};
 
 use crate::app::{pump_ui_actions, wnd_proc, AppState};
 use crate::autostart::LaunchMode;
-use crate::layout::Layout;
+use crate::layout::{
+    scale, Layout, DEFAULT_CLIENT_HEIGHT, DEFAULT_CLIENT_WIDTH, MIN_CLIENT_HEIGHT, MIN_CLIENT_WIDTH,
+};
 use crate::model;
 use crate::settings::UiStore;
 use crate::single_instance::{self, LaunchOutcome};
@@ -35,9 +37,15 @@ use crate::theme;
 use crate::util::to_wide;
 use crate::win::{self, Controls};
 
-const WINDOW_STYLE: u32 =
-    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-const WINDOW_EX_STYLE: u32 = WS_EX_CONTROLPARENT | WS_EX_APPWINDOW;
+/// 可缩放/可最大化的主窗口样式：保留最小化、关闭与系统菜单，增加可调整边框与最大化按钮。
+pub(crate) const WINDOW_STYLE: u32 = WS_OVERLAPPED
+    | WS_CAPTION
+    | WS_SYSMENU
+    | WS_MINIMIZEBOX
+    | WS_MAXIMIZEBOX
+    | WS_THICKFRAME
+    | WS_CLIPCHILDREN;
+pub(crate) const WINDOW_EX_STYLE: u32 = WS_EX_CONTROLPARENT | WS_EX_APPWINDOW;
 const WINDOW_CLASS: &str = model::MAIN_WINDOW_CLASS;
 
 /// 在进程启动早期声明 Per-Monitor V2 DPI 感知；旧系统失败时退回 Per-Monitor。
@@ -156,23 +164,35 @@ pub fn run_gui() -> Result<(), String> {
     // SAFETY: GetDpiForSystem 只读；进程已声明 DPI 感知。
     let system_dpi = unsafe { GetDpiForSystem() };
     let initial_dpi = if system_dpi >= 48 { system_dpi } else { 96 };
-    let initial_layout = Layout::new(initial_dpi);
-
-    let mut frame = RECT {
-        left: 0,
-        top: 0,
-        right: initial_layout.client_w,
-        bottom: initial_layout.client_h,
-    };
-    // SAFETY: frame 为有效输入输出矩形；样式与即将创建的窗口一致。
-    unsafe {
-        AdjustWindowRectEx(&mut frame, WINDOW_STYLE, 0, WINDOW_EX_STYLE);
-    }
-    let window_w = frame.right - frame.left;
-    let window_h = frame.bottom - frame.top;
     let work = work_area();
-    let x = work.left + (work.right - work.left - window_w).max(0) / 2;
-    let y = work.top + (work.bottom - work.top - window_h).max(0) / 2;
+    let desired_cw = scale(DEFAULT_CLIENT_WIDTH, initial_dpi);
+    let desired_ch = scale(DEFAULT_CLIENT_HEIGHT, initial_dpi);
+    let min_cw = scale(MIN_CLIENT_WIDTH, initial_dpi);
+    let min_ch = scale(MIN_CLIENT_HEIGHT, initial_dpi);
+    // 初次打开期望 1000×760 DIP；若当前工作区放不下，则先按可用空间收缩客户区（不低于最小客户区），
+    // 之后用户仍可自由拉伸/最大化。非客户区尺寸由带 DPI 的整窗换算得到。
+    let (desired_win_w, desired_win_h) = win::window_size_for_client(
+        WINDOW_STYLE,
+        WINDOW_EX_STYLE,
+        initial_dpi,
+        desired_cw,
+        desired_ch,
+    );
+    let overhead_w = (desired_win_w - desired_cw).max(0);
+    let overhead_h = (desired_win_h - desired_ch).max(0);
+    let work_w = (work.right - work.left).max(1);
+    let work_h = (work.bottom - work.top).max(1);
+    let fit_cw = (work_w - overhead_w).clamp(min_cw, desired_cw);
+    let fit_ch = (work_h - overhead_h).clamp(min_ch, desired_ch);
+    let (window_w, window_h) = win::window_size_for_client(
+        WINDOW_STYLE,
+        WINDOW_EX_STYLE,
+        initial_dpi,
+        fit_cw,
+        fit_ch,
+    );
+    let x = work.left + (work_w - window_w).max(0) / 2;
+    let y = work.top + (work_h - window_h).max(0) / 2;
 
     let class_name = to_wide(WINDOW_CLASS);
     let title = format!("{APP_NAME} v{APP_VERSION} — WebDAV 网络驱动器");
@@ -207,7 +227,14 @@ pub fn run_gui() -> Result<(), String> {
     } else {
         initial_dpi
     };
-    let layout = Layout::new(dpi);
+    let mut client_rect: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: hwnd 有效；GetClientRect 只读当前客户区尺寸（可能因工作区收缩而与期望尺寸不同）。
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client_rect);
+    }
+    let actual_cw = (client_rect.right - client_rect.left).max(1);
+    let actual_ch = (client_rect.bottom - client_rect.top).max(1);
+    let layout = Layout::for_client(dpi, actual_cw, actual_ch);
     let controls = win::create_controls(hwnd, hinstance, &layout);
     let queue = Arc::new(Mutex::new(VecDeque::new()));
     // 数据目录已在仲裁后解析（失败时为 None，界面仍以不可持久化的内存默认值启动并给出提示）；
@@ -270,9 +297,7 @@ fn intercept_key(
         || focus == controls.drive_combo
         || focus == controls.mode_combo)
         && unsafe { SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0) } != 0;
-    if msg.wParam == VK_TAB as usize
-        && (focus == controls.status_edit || focus == controls.about_detail)
-    {
+    if msg.wParam == VK_TAB as usize && focus == controls.about_detail {
         // 只读多行 EDIT 会把 Tab 当成输入字符而不交出焦点；用对话框管理器在当前可见页的
         // Tab 顺序中找下一个/上一个控件：隐藏页无 WS_VISIBLE 会被跳过，不误入其他页。
         // SAFETY: main_hwnd/focus 有效；GetKeyState 只读本线程键盘状态。
@@ -298,6 +323,16 @@ fn intercept_key(
         if combo_dropped {
             return false;
         }
+        // 关于页的完整许可二级视图：Esc 先返回关于摘要；其它情况与点击关闭按钮一致。
+        // SAFETY: 仅读取当前页状态并投递与返回按钮相同的 WM_COMMAND。
+        if active_page == crate::model::Page::About
+            && unsafe { (*state_ptr).about_license_open }
+        {
+            unsafe {
+                let _ = PostMessageW(main_hwnd, WM_COMMAND, model::IDC_ABOUT_LICENSE_BACK as WPARAM, 0);
+            }
+            return true;
+        }
         // SAFETY: 通过消息队列请求关闭；与点击关闭按钮走同一 WM_CLOSE 路径。
         unsafe {
             let _ = PostMessageW(main_hwnd, WM_CLOSE, 0, 0);
@@ -316,10 +351,12 @@ fn intercept_key(
             controls.refresh,
             controls.disconnect,
             controls.open_explorer,
-            controls.new_profile,
-            controls.delete_profile,
+            controls.manage_profiles,
             controls.connect,
             controls.save_profile,
+            controls.details_btn,
+            controls.about_license_btn,
+            controls.about_license_back,
             controls.radio_close_ask,
             controls.radio_close_minimize,
             controls.radio_close_exit,

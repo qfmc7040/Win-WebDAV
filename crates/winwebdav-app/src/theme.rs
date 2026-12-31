@@ -17,9 +17,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
 
 use crate::layout::scale;
 use crate::model::{
-    Page, IDC_ABOUT_CARD, IDC_CACHE_BROWSE, IDC_CACHE_RESET, IDC_CONNECT, IDC_DELETE_PROFILE,
-    IDC_DISCONNECT, IDC_GROUP_DRIVES, IDC_GROUP_PREFERENCES, IDC_GROUP_SETTINGS, IDC_NEW_PROFILE,
-    IDC_OPEN_EXPLORER, IDC_REFRESH, IDC_SAVE_PROFILE,
+    Page, IDC_ABOUT_CARD, IDC_ABOUT_LICENSE_BACK, IDC_ABOUT_LICENSE_BTN, IDC_CACHE_BROWSE,
+    IDC_CACHE_RESET, IDC_CONNECT, IDC_DETAILS_BTN, IDC_DISCONNECT, IDC_GROUP_DRIVES,
+    IDC_GROUP_PREFERENCES, IDC_GROUP_SETTINGS, IDC_MANAGE_PROFILES, IDC_OPEN_EXPLORER, IDC_REFRESH,
+    IDC_SAVE_PROFILE,
 };
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
@@ -35,6 +36,7 @@ pub const SHADOW: u32 = rgb(221, 233, 248);
 /// 卡片/输入区域霜蓝描边（#C9DDF8）。
 pub const RIM: u32 = rgb(201, 221, 248);
 /// 更浅的冰蓝分隔描边（#DCEBFF）。
+#[allow(dead_code)]
 pub const RIM_SOFT: u32 = rgb(220, 235, 255);
 /// 主墨蓝（图标线稿中段 #2563EB）。
 pub const INK_BLUE: u32 = rgb(37, 99, 235);
@@ -51,6 +53,7 @@ pub const MUTED: u32 = rgb(83, 106, 140);
 /// 禁用文字/不可用描边。
 pub const MUTED_LIGHT: u32 = rgb(143, 166, 201);
 /// 图标暖橙点缀（#FB923C）。
+#[allow(dead_code)]
 pub const ORANGE: u32 = rgb(251, 146, 60);
 /// 警告文字暖橙深色（#C2410C）。
 pub const ORANGE_DARK: u32 = rgb(194, 65, 12);
@@ -63,6 +66,7 @@ pub const LINK_BLUE: u32 = rgb(10, 116, 200);
 
 const WHITE: u32 = CARD_BG;
 const DT_CENTER: u32 = 0x1;
+#[allow(dead_code)]
 const DT_RIGHT: u32 = 0x2;
 const DT_VCENTER: u32 = 0x4;
 const DT_SINGLELINE: u32 = 0x20;
@@ -137,6 +141,7 @@ fn rounded_box(hdc: HDC, rect: RECT, radius: i32, fill: u32, border: u32, border
     }
 }
 
+#[allow(dead_code)]
 fn draw_dot(hdc: HDC, cx: i32, cy: i32, radius: i32, fill: u32, border: u32) {
     let brush = unsafe { CreateSolidBrush(fill) };
     let pen = unsafe { CreatePen(0, 1, border) };
@@ -174,10 +179,10 @@ fn text_color(hdc: HDC, color: u32) {
     }
 }
 
-fn draw_label(hdc: HDC, mut rect: RECT, text: &[u16], color: u32, format: u32) {
+fn draw_label(hdc: HDC, rect: &mut RECT, text: &[u16], color: u32, format: u32) {
     text_color(hdc, color);
     unsafe {
-        DrawTextW(hdc, text.as_ptr(), text.len() as i32, &mut rect, format);
+        DrawTextW(hdc, text.as_ptr(), text.len() as i32, rect, format);
     }
 }
 
@@ -192,52 +197,48 @@ fn draw_nav(item: &DRAWITEMSTRUCT, active: Page) {
     let selected = page == active;
     let pressed = item.itemState & ODS_SELECTED != 0;
     let hot = item.itemState & ODS_HOTLIGHT != 0;
-    let (fill, border, text) = if selected {
-        (INK_BLUE, INK_DARK, WHITE)
+    // 列表项式导航：默认透明底、无描边；悬停/按下用极浅蓝，选中用浅蓝底 + 左侧主蓝竖条，
+    // 不再使用实心蓝大块，也不再用圆点重复强调。
+    let fill = if selected {
+        rgb(225, 237, 255)
     } else if pressed {
-        (rgb(225, 237, 255), INK_BLUE, INK_DARK)
+        rgb(214, 228, 252)
     } else if hot {
-        (WHITE, INK_SKY, INK_DARK)
+        rgb(236, 244, 255)
     } else {
-        (WHITE, RIM_SOFT, INK_DARK)
+        APP_BG
     };
-    let inset = scale(2, dpi);
     let body = RECT {
-        left: rc.left + inset,
-        top: rc.top,
-        right: rc.right - inset,
-        bottom: rc.bottom - 1,
+        left: rc.left + scale(4, dpi),
+        top: rc.top + scale(2, dpi),
+        right: rc.right - scale(4, dpi),
+        bottom: rc.bottom - scale(2, dpi),
     };
-    rounded_box(hdc, body, scale(15, dpi), fill, border, scale(1, dpi));
-    let dot_x = body.left + scale(20, dpi);
-    let dot_y = (body.top + body.bottom) / 2;
+    rounded_box(hdc, body, scale(8, dpi), fill, fill, 1);
     if selected {
-        draw_dot(hdc, dot_x, dot_y, scale(4, dpi), ORANGE, ORANGE);
-    } else {
-        draw_dot(
-            hdc,
-            dot_x,
-            dot_y,
-            scale(4, dpi),
-            rgb(234, 244, 255),
-            rgb(156, 196, 245),
-        );
+        let bar = RECT {
+            left: body.left + scale(2, dpi),
+            top: body.top + scale(8, dpi),
+            right: body.left + scale(5, dpi),
+            bottom: body.bottom - scale(8, dpi),
+        };
+        fill_rect(hdc, &bar, INK_BLUE);
     }
-    let text_rc = RECT {
-        left: body.left + scale(34, dpi),
-        top: body.top,
-        right: body.right - scale(6, dpi),
-        bottom: body.bottom,
+    let mut text_rc = RECT {
+        left: body.left + scale(20, dpi),
+        right: body.right - scale(12, dpi),
+        ..body
     };
     let label = control_text(item);
+    let color = if selected { INK_BLUE } else { INK_DARK };
     draw_label(
         hdc,
-        text_rc,
+        &mut text_rc,
         &label,
-        text,
-        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_RIGHT,
+        color,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
-    if item.itemState & ODS_FOCUS != 0 && !selected {
+    if item.itemState & ODS_FOCUS != 0 {
         let mut focus = body;
         focus.left += scale(4, dpi);
         focus.right -= scale(4, dpi);
@@ -254,7 +255,7 @@ fn draw_card(item: &DRAWITEMSTRUCT) {
     let rc = item.rcItem;
     let dpi = dpi_of(item);
     fill_rect(hdc, &rc, APP_BG);
-    let radius = scale(18, dpi);
+    let radius = scale(16, dpi);
     // 底边留出一像素柔和投影，营造瓷片轻微悬浮感。
     let shadow = RECT {
         left: rc.left + scale(1, dpi),
@@ -272,22 +273,41 @@ fn draw_card(item: &DRAWITEMSTRUCT) {
     rounded_box(hdc, card, radius, WHITE, RIM, scale(1, dpi));
     let title = control_text(item);
     if !title.is_empty() {
-        let dot_x = card.left + scale(26, dpi);
-        let dot_y = card.top + scale(23, dpi);
-        draw_dot(hdc, dot_x, dot_y, scale(3, dpi), ORANGE, ORANGE);
-        let title_rc = RECT {
-            left: card.left + scale(38, dpi),
+        // 标题左对齐、不再重复绘制装饰圆点：橙色只保留给警告和必要提示。
+        let mut title_rc = RECT {
+            left: card.left + scale(24, dpi),
             top: card.top + scale(10, dpi),
-            right: card.right - scale(22, dpi),
+            right: card.right - scale(24, dpi),
             bottom: card.top + scale(38, dpi),
         };
         draw_label(
             hdc,
-            title_rc,
+            &mut title_rc,
             &title,
             INK_DARK,
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
         );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonTier {
+    /// 实心蓝主按钮：每个页面上下文至多一个。
+    Primary,
+    /// 浅底细描边次按钮。
+    Secondary,
+    /// 文字按钮：无边框，用于刷新、管理配置、查看详情等低权重操作。
+    Tertiary,
+    /// 描边危险按钮。
+    Danger,
+}
+
+fn button_tier(id: u16) -> ButtonTier {
+    match id {
+        IDC_CONNECT | IDC_OPEN_EXPLORER => ButtonTier::Primary,
+        IDC_REFRESH | IDC_MANAGE_PROFILES | IDC_DETAILS_BTN => ButtonTier::Tertiary,
+        IDC_DISCONNECT => ButtonTier::Danger,
+        _ => ButtonTier::Secondary,
     }
 }
 
@@ -296,42 +316,81 @@ fn draw_push_button(item: &DRAWITEMSTRUCT) {
     let hdc = item.hDC;
     let rc = item.rcItem;
     let dpi = dpi_of(item);
-    // 所有普通按钮都位于瓷白卡片内：先铺满父卡片底色，圆角外不会出现未初始化像素。
-    fill_rect(hdc, &rc, WHITE);
-    let primary = id == IDC_CONNECT || id == IDC_SAVE_PROFILE;
+    let tier = button_tier(id);
+    // 所有按钮都位于瓷白卡片内或主背景上：先铺满底色，圆角外不会出现未初始化像素。
+    let card_bg = if id == IDC_DETAILS_BTN {
+        APP_BG
+    } else {
+        WHITE
+    };
+    fill_rect(hdc, &rc, card_bg);
     let disabled = item.itemState & ODS_DISABLED != 0;
     let pressed = item.itemState & ODS_SELECTED != 0;
     let hot = item.itemState & ODS_HOTLIGHT != 0;
     let focus = item.itemState & ODS_FOCUS != 0;
-    let (fill, border, text) = match (primary, disabled) {
-        (true, true) => (rgb(220, 232, 248), rgb(190, 209, 234), rgb(112, 137, 175)),
-        (true, false) if pressed => (INK_DARK, INK_DARK, WHITE),
-        (true, false) if hot => (rgb(45, 115, 240), INK_DARK, WHITE),
-        (true, false) => (INK_BLUE, INK_DARK, WHITE),
-        (false, true) => (rgb(247, 250, 255), rgb(226, 236, 250), MUTED_LIGHT),
-        (false, false) if pressed => (rgb(225, 237, 255), INK_BLUE, INK_DARK),
-        (false, false) if hot => (WHITE, INK_SKY, INK_DARK),
-        (false, false) => (rgb(248, 251, 255), rgb(142, 185, 244), INK_DARK),
+    let base = crate::layout::scale(1, dpi);
+    let (fill, border, text) = match (tier, disabled) {
+        (ButtonTier::Primary, true) => (
+            rgb(220, 232, 248),
+            rgb(190, 209, 234),
+            rgb(112, 137, 175),
+        ),
+        (ButtonTier::Primary, false) if pressed => (INK_DARK, INK_DARK, WHITE),
+        (ButtonTier::Primary, false) if hot => (rgb(45, 115, 240), INK_DARK, WHITE),
+        (ButtonTier::Primary, false) => (INK_BLUE, INK_DARK, WHITE),
+        (_, true) => (rgb(247, 250, 255), rgb(226, 236, 250), MUTED_LIGHT),
+        (ButtonTier::Tertiary, false) if pressed => (
+            rgb(225, 237, 255),
+            rgb(225, 237, 255),
+            INK_DARK,
+        ),
+        (ButtonTier::Tertiary, false) if hot => {
+            (rgb(236, 244, 255), rgb(236, 244, 255), INK_DARK)
+        }
+        (ButtonTier::Tertiary, false) => (card_bg, card_bg, INK_BLUE),
+        (ButtonTier::Danger, false) if pressed => {
+            (rgb(255, 237, 213), ORANGE_DARK, ORANGE_DARK)
+        }
+        (ButtonTier::Danger, false) if hot => {
+            (rgb(255, 247, 237), ORANGE_DARK, ORANGE_DARK)
+        }
+        (ButtonTier::Danger, false) => (WHITE, ORANGE_DARK, ORANGE_DARK),
+        (ButtonTier::Secondary, false) if pressed => {
+            (rgb(225, 237, 255), INK_BLUE, INK_DARK)
+        }
+        (ButtonTier::Secondary, false) if hot => {
+            (rgb(236, 244, 255), INK_SKY, INK_DARK)
+        }
+        (ButtonTier::Secondary, false) => (rgb(248, 251, 255), rgb(180, 205, 240), INK_DARK),
     };
-    let border_color = if focus && !disabled { ORANGE } else { border };
-    let border_width = if focus && !disabled {
-        scale(2, dpi)
+    let focus_color = if tier == ButtonTier::Primary {
+        INK_DARK
     } else {
-        scale(1, dpi)
+        INK_BLUE
     };
-    let inset = if primary { 0 } else { scale(1, dpi) };
-    let body = RECT {
+    let border_color = if focus && !disabled { focus_color } else { border };
+    let border_width = if focus && !disabled { scale(2, dpi) } else { base };
+    let inset = if matches!(tier, ButtonTier::Secondary | ButtonTier::Danger) {
+        scale(1, dpi)
+    } else {
+        0
+    };
+    let mut body = RECT {
         left: rc.left + inset,
         top: rc.top + scale(1, dpi),
         right: rc.right - inset,
         bottom: rc.bottom - scale(2, dpi),
     };
-    let radius = (body.bottom - body.top).max(1) / 2;
+    let radius = if tier == ButtonTier::Tertiary {
+        scale(6, dpi)
+    } else {
+        (body.bottom - body.top).max(1) / 2
+    };
     rounded_box(hdc, body, radius, fill, border_color, border_width);
     let label = control_text(item);
     draw_label(
         hdc,
-        body,
+        &mut body,
         &label,
         text,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
@@ -365,8 +424,9 @@ pub fn draw_item(_wparam: WPARAM, lparam: LPARAM, active: Page) -> LRESULT {
             draw_card(item);
             1
         }
-        IDC_REFRESH | IDC_DISCONNECT | IDC_OPEN_EXPLORER | IDC_NEW_PROFILE | IDC_DELETE_PROFILE
-        | IDC_CONNECT | IDC_SAVE_PROFILE | IDC_CACHE_BROWSE | IDC_CACHE_RESET => {
+        IDC_REFRESH | IDC_DISCONNECT | IDC_OPEN_EXPLORER | IDC_MANAGE_PROFILES | IDC_CONNECT
+        | IDC_SAVE_PROFILE | IDC_CACHE_BROWSE | IDC_CACHE_RESET | IDC_ABOUT_LICENSE_BTN
+        | IDC_ABOUT_LICENSE_BACK | IDC_DETAILS_BTN => {
             draw_push_button(item);
             1
         }

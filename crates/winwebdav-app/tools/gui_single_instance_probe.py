@@ -62,6 +62,8 @@ user32.SendMessageW.restype = ctypes.c_ssize_t
 
 WM_CLOSE = 0x0010
 WM_GETTEXT = 0x000D
+WM_SYSCOMMAND = 0x0112
+SC_MINIMIZE = 0xF020
 SW_MINIMIZE = 6
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
@@ -192,6 +194,7 @@ def run_probe(exe):
         "default_mount_mode": "winfsp",
         "language": "zh-CN",
         "auto_connect": False,
+        "silent_start": False,
         "auto_remount": [],
     }), encoding="utf-8")
     env = dict(os.environ)
@@ -231,7 +234,7 @@ def run_probe(exe):
         check(user32.IsWindow(main_hwnd) and find_main(primary.pid, 1.0) == main_hwnd, "primary window handle changed during activation")
         foreground = wait_until(lambda: user32.GetForegroundWindow() == main_hwnd, 3.0)
         checks.append({"case": "normal_relaunch_shows_existing_window", "pass": True, "pid": primary.pid, "hwnd": main_hwnd, "foreground": bool(foreground)})
-        check(foreground, "activated primary window did not become the foreground window")
+        check(foreground, f"activated primary window did not become the foreground window (main={main_hwnd}, foreground={int(user32.GetForegroundWindow() or 0)})")
 
         # 4. 已可见时再次普通启动：仍复用同一进程与同一窗口。
         again = launch(exe, env)
@@ -244,8 +247,13 @@ def run_probe(exe):
         checks.append({"case": "visible_relaunch_reuses_same_window", "pass": True, "pid": primary.pid, "hwnd": main_hwnd})
 
         # 5. 最小化到任务栏后普通启动：恢复原窗口。
-        user32.ShowWindow(main_hwnd, SW_MINIMIZE)
-        check(wait_until(lambda: bool(user32.IsIconic(main_hwnd)), 2.0), "probe could not minimize the primary window for the restore case")
+        # 主窗口成为前台后，从后台探针进程调用 ShowWindow(SW_MINIMIZE) 可能受前台锁限制；
+        # 改投递真实的系统菜单最小化命令（等价用户点击最小化按钮），必要时再退回 ShowWindow。
+        user32.PostMessageW(main_hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0)
+        if not wait_until(lambda: bool(user32.IsIconic(main_hwnd)), 1.0):
+            user32.ShowWindow(main_hwnd, SW_MINIMIZE)
+            wait_until(lambda: bool(user32.IsIconic(main_hwnd)), 1.0)
+        check(bool(user32.IsIconic(main_hwnd)), "probe could not minimize the primary window for the restore case")
         restore = launch(exe, env)
         spare.append(restore)
         expect_launcher_exits(restore)
@@ -255,7 +263,7 @@ def run_probe(exe):
         check(find_main(primary.pid, 1.0) == main_hwnd, "restore changed the primary window handle")
         foreground = wait_until(lambda: user32.GetForegroundWindow() == main_hwnd, 3.0)
         checks.append({"case": "minimized_relaunch_restores_existing_window", "pass": True, "pid": primary.pid, "hwnd": main_hwnd, "foreground": bool(foreground)})
-        check(foreground, "restored primary window did not become the foreground window")
+        check(foreground, f"restored primary window did not become the foreground window (main={main_hwnd}, foreground={int(user32.GetForegroundWindow() or 0)})")
 
         # 正常收尾：预置 close_action=exit，关主窗口应走统一安全退出并释放单实例互斥体。
         user32.PostMessageW(main_hwnd, WM_CLOSE, 0, 0)

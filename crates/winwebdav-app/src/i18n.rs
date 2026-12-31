@@ -457,7 +457,7 @@ mod tests {
         assert_eq!(set_locale("xx-YY"), None);
         reset_current();
         assert_eq!(current_code(), "zh-CN");
-        assert_eq!(t("nav.home"), "首页");
+        assert_eq!(t("nav.home"), "连接");
     }
 
     #[test]

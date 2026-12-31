@@ -22,6 +22,9 @@ pub const IDM_TRAY_EXIT: u32 = 2003;
 pub const IDM_TRAY_AUTOSTART: u32 = 2004;
 /// 右键菜单语言子菜单的命令 ID 起点：第 index 个已注册语言使用 BASE + index。
 pub const IDM_TRAY_LANGUAGE_BASE: u32 = 2100;
+/// 首页“管理配置…”弹出菜单命令 ID（TrackPopupMenu + TPM_RETURNCMD 返回，不走 WM_COMMAND）。
+pub const IDM_PROFILE_NEW: u32 = 2201;
+pub const IDM_PROFILE_DELETE: u32 = 2202;
 
 /// 把托盘语言子菜单返回的命令 ID 解析为当前内嵌注册表中的语言索引。
 /// 非语言范围或超出已注册语言数量的命令返回 None；新增语言后自动扩展有效范围。
@@ -36,7 +39,9 @@ pub const IDC_REFRESH: u16 = 1002;
 pub const IDC_DISCONNECT: u16 = 1003;
 pub const IDC_OPEN_EXPLORER: u16 = 1004;
 pub const IDC_PROFILE_COMBO: u16 = 1005;
+#[allow(dead_code)]
 pub const IDC_NEW_PROFILE: u16 = 1006;
+#[allow(dead_code)]
 pub const IDC_DELETE_PROFILE: u16 = 1007;
 pub const IDC_NAME_EDIT: u16 = 1008;
 pub const IDC_URL_EDIT: u16 = 1009;
@@ -54,17 +59,23 @@ pub const IDC_MODE_COMBO: u16 = 1018;
 pub const IDC_CAPTION: u16 = 1101;
 pub const IDC_GROUP_DRIVES: u16 = 1102;
 pub const IDC_GROUP_SETTINGS: u16 = 1103;
+#[allow(dead_code)]
 pub const IDC_HINT_DRIVE: u16 = 1104;
 pub const IDC_LABEL_PROFILE: u16 = 1105;
 pub const IDC_LABEL_NAME: u16 = 1106;
+#[allow(dead_code)]
 pub const IDC_HINT_NAME: u16 = 1107;
 pub const IDC_LABEL_URL: u16 = 1108;
+#[allow(dead_code)]
 pub const IDC_HINT_URL: u16 = 1109;
 pub const IDC_LABEL_DRIVE: u16 = 1110;
+#[allow(dead_code)]
 pub const IDC_HINT_DRIVE_MODE: u16 = 1111;
 pub const IDC_LABEL_USERNAME: u16 = 1112;
 pub const IDC_LABEL_PASSWORD: u16 = 1113;
+#[allow(dead_code)]
 pub const IDC_HINT_CONNECT: u16 = 1114;
+#[allow(dead_code)]
 pub const IDC_LABEL_STATUS: u16 = 1115;
 pub const IDC_LABEL_MODE: u16 = 1116;
 /// 主窗口常显许可栏：WinFsp 完整版权句（只读静态文本）。
@@ -84,6 +95,7 @@ pub const IDC_NAV_SETTINGS: u16 = 1203;
 pub const IDC_NAV_ABOUT: u16 = 1204;
 /// 当前页标题/副标题（文本随页切换）。
 pub const IDC_PAGE_TITLE: u16 = 1210;
+#[allow(dead_code)]
 pub const IDC_PAGE_SUBTITLE: u16 = 1211;
 /// 挂载页已挂盘计数摘要。
 pub const IDC_MOUNT_SUMMARY: u16 = 1212;
@@ -92,10 +104,12 @@ pub const IDC_LABEL_CLOSE_SECTION: u16 = 1213;
 pub const IDC_RADIO_CLOSE_ASK: u16 = 1214;
 pub const IDC_RADIO_CLOSE_MINIMIZE: u16 = 1215;
 pub const IDC_RADIO_CLOSE_EXIT: u16 = 1216;
+#[allow(dead_code)]
 pub const IDC_HINT_PREFERENCES: u16 = 1217;
 /// 关于页固定 HTTPS 链接（蓝色 SS_NOTIFY，仅实际点击才打开）。
 pub const IDC_ABOUT_REPO_LINK: u16 = 1220;
 pub const IDC_ABOUT_AUTHOR_LINK: u16 = 1221;
+#[allow(dead_code)]
 pub const IDC_ABOUT_WINFSP_RS_LINK: u16 = 1222;
 /// 关于页只读滚动声明全文（结构化摘要 + 内嵌 THIRD-PARTY-NOTICES）。
 pub const IDC_ABOUT_DETAIL: u16 = 1223;
@@ -113,11 +127,32 @@ pub const IDC_LABEL_CACHE_DIR: u16 = 1231;
 pub const IDC_CACHE_DIR_EDIT: u16 = 1232;
 pub const IDC_CACHE_BROWSE: u16 = 1233;
 pub const IDC_CACHE_RESET: u16 = 1234;
+#[allow(dead_code)]
 pub const IDC_HINT_CACHE: u16 = 1235;
 /// 关于页：霜蓝瓷白圆角自绘卡片（纯视觉）。
 pub const IDC_ABOUT_CARD: u16 = 1236;
+/// 首页：管理配置入口（弹出新建/删除菜单）。
+pub const IDC_MANAGE_PROFILES: u16 = 1238;
+/// 关于页：打开完整开源许可与第三方声明二级视图。
+pub const IDC_ABOUT_LICENSE_BTN: u16 = 1239;
+/// 许可二级视图：返回关于摘要。
+pub const IDC_ABOUT_LICENSE_BACK: u16 = 1240;
+/// 页面内联状态行（首页/挂载/设置）。
+pub const IDC_HOME_STATUS: u16 = 1241;
+pub const IDC_MOUNT_STATUS: u16 = 1242;
+pub const IDC_SETTINGS_STATUS: u16 = 1243;
+/// 底部全局状态栏的“查看详情”按钮。
+pub const IDC_DETAILS_BTN: u16 = 1244;
+/// 设置页分组小标题（纯视觉静态文本）。
+pub const IDC_SETTINGS_GROUP_GENERAL: u16 = 1245;
+pub const IDC_SETTINGS_GROUP_STARTUP: u16 = 1246;
+pub const IDC_SETTINGS_GROUP_ADVANCED: u16 = 1247;
+/// 关于页摘要：应用名与版本、定位语。
+pub const IDC_ABOUT_APP_NAME: u16 = 1248;
+pub const IDC_ABOUT_TAGLINE: u16 = 1249;
 
-/// 主窗口四个页面；默认首页，顺序固定：首页 → 挂载 → 设置 → 关于。
+/// 主窗口四个页面；默认连接页，顺序固定：连接 → 已挂载 → 设置 → 关于与许可。
+/// 前三个是一级导航；关于与许可为左下角次要入口，仍使用独立页面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
     #[default]
@@ -128,7 +163,7 @@ pub enum Page {
 }
 
 impl Page {
-    /// 固定导航顺序。
+    /// 固定页面顺序（前三个为一级导航，About 为次要入口）。
     pub const ALL: [Page; 4] = [Page::Home, Page::Mount, Page::Settings, Page::About];
 
     /// 导航按钮 ID（同时用于高亮当前页）。
@@ -162,15 +197,6 @@ impl Page {
         })
     }
 
-    /// 页面副标题/说明。
-    pub fn subtitle(self) -> &'static str {
-        crate::i18n::t(match self {
-            Self::Home => "page.home.subtitle",
-            Self::Mount => "page.mount.subtitle",
-            Self::Settings => "page.settings.subtitle",
-            Self::About => "page.about.subtitle",
-        })
-    }
 
     /// 从导航按钮 ID 解析目标页。
     pub fn from_nav_id(id: u16) -> Option<Self> {

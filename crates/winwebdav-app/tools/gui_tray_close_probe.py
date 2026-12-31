@@ -189,12 +189,56 @@ def stop_process(proc):
                 pass
 
 
-def launch(exe, appdata, args=()):
+# 当前产品默认静默启动（silent_start 缺省 true）。探针需要正常显示窗口的场景，
+# 在隔离数据目录中预置一份「静默启动关闭」的 ui.json；只测关闭/托盘行为的场景不依赖其业务字段。
+VISIBLE_SETTINGS = {
+    "schema_version": 1,
+    "close_action": "ask",
+    "default_mount_mode": "winfsp",
+    "language": "zh-CN",
+    "auto_connect": False,
+    "silent_start": False,
+    "auto_remount": [],
+}
+
+
+def seed_visible_settings(appdata):
+    """在隔离目录写入可显示主窗口的基线 ui.json（已存在则不改，保护各场景自备夹具）。"""
+    if appdata is None:
+        return None
+    path = Path(appdata) / "WinWebDAV" / "ui.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text(json.dumps(VISIBLE_SETTINGS, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def seeded_ui_unchanged(appdata):
+    """探针预置的基线 ui.json 是否保持未变（不把“预置基线存在”误判为应用写入）。"""
+    try:
+        data, _ = read_settings(appdata)
+    except ProbeFailure:
+        return False
+    return data == VISIBLE_SETTINGS
+
+
+def restore_from_tray(main):
+    """通过托盘左键回调恢复主窗口（静默/隐藏启动或降级到默认 silent_start=true 时使用）。"""
+    user32.PostMessageW(main, WM_APP_TRAY, TRAY_U_ID, NIN_SELECT)
+
+
+def launch(exe, appdata, args=(), seed=True):
     env = dict(os.environ)
     if appdata is None:
         env.pop("APPDATA", None)
+        env.pop("WINWEBDAV_DATA_DIR", None)
     else:
         env["APPDATA"] = str(appdata)
+        # 仅自动化测试使用的显式数据目录覆盖：避免读写真实安装目录 data/ 或真实 %APPDATA%，
+        # 也不会生成 storage.json 定位文件。
+        env["WINWEBDAV_DATA_DIR"] = str(Path(appdata) / "WinWebDAV")
+        if seed:
+            seed_visible_settings(appdata)
     return subprocess.Popen([str(exe), *args], env=env, cwd=str(ROOT))
 
 
@@ -215,8 +259,22 @@ def find_main(proc, timeout=10.0):
     return found[0]
 
 
-def status_text(main):
+INLINE_STATUS_IDS = (1241, 1242, 1243)  # 连接 / 已挂载 / 设置 页卡片底部内联状态
+
+
+def latest_status_text(main):
+    """底部一行全局状态（id=1016）的原始文本。"""
     return ctrl_text(user32.GetDlgItem(main, STATUS_EDIT_ID), 8192)
+
+
+def status_text(main):
+    """探针统一读取的状态文本：全局状态 + 三个页面内联状态（仅用于等待/核对提示出现）。"""
+    parts = [latest_status_text(main)]
+    for cid in INLINE_STATUS_IDS:
+        text = ctrl_text(user32.GetDlgItem(main, cid), 2048)
+        if text:
+            parts.append(text)
+    return "\n".join(part for part in parts if part)
 
 
 FINAL_STATUS_MARKERS = ("列表已刷新", "已刷新网络驱动器", "刷新网络驱动器失败", "无法初始化核心服务")
@@ -415,11 +473,14 @@ def list_appdata_files(appdata):
     return sorted(str(p.relative_to(base)).replace("\\", "/") for p in base.rglob("*") if p.is_file())
 
 
-def assert_schema(data, close_action):
-    check(set(data.keys()) == {"schema_version", "close_action", "default_mount_mode", "auto_remount"}, f"ui.json keys unexpected: {sorted(data.keys())}")
+def assert_schema(data, close_action, *, silent_start=False):
+    check(set(data.keys()) == {"schema_version", "close_action", "default_mount_mode", "language", "auto_connect", "silent_start", "auto_remount"}, f"ui.json keys unexpected: {sorted(data.keys())}")
     check(data["schema_version"] == 1 and isinstance(data["schema_version"], int) and not isinstance(data["schema_version"], bool), "schema_version must be integer 1")
     check(data["close_action"] == close_action, f"close_action expected {close_action!r}, got {data['close_action']!r}")
     check(data["default_mount_mode"] == "winfsp", f"default_mount_mode expected winfsp, got {data['default_mount_mode']!r}")
+    check(data["language"] == "zh-CN", f"language expected zh-CN, got {data['language']!r}")
+    check(data["auto_connect"] is False, f"auto_connect expected false, got {data['auto_connect']!r}")
+    check(data["silent_start"] is silent_start, f"silent_start expected {silent_start}, got {data['silent_start']!r}")
     check(data["auto_remount"] == [], f"auto_remount expected [], got {data['auto_remount']!r}")
 
 
@@ -508,7 +569,7 @@ def scenario_default_ask_cancel_minimize_direct(exe):
         click_button(buttons1, "取消")
         check(wait_until(lambda: not visible_dialogs(proc.pid) and enabled(main), 2.5), "dialog did not close as cancel / main did not re-enable")
         check(proc.poll() is None and visible(main), "cancel must keep process alive and window visible")
-        check(not settings_path(appdata).exists(), "cancel with remember checked must not write ui.json")
+        check(seeded_ui_unchanged(appdata), "cancel with remember checked must not modify ui.json")
         evidence["cancel_with_remember_checked"] = {"saved": False, "main_visible": True, "alive": True}
 
         # 2) 再次点关闭仍弹窗，复选框回到默认未勾选；不勾选选最小化 -> 本次隐藏、不写设置。
@@ -517,13 +578,13 @@ def scenario_default_ask_cancel_minimize_direct(exe):
         check(dialog2 is not None and dialog2 != dialog, "next close must ask again after cancel")
         snap2 = uia_snapshot(dialog2)
         summary2, buttons2 = assert_dialog_default(dialog2, snap2, "Off")
-        check(not settings_path(appdata).exists(), "cancel must not have created ui.json")
+        check(seeded_ui_unchanged(appdata), "cancel must not modify ui.json")
         click_button(buttons2, "最小化到托盘")
         check(wait_until(lambda: not visible(main) and proc.poll() is None, 2.5), "minimize-to-tray did not hide main window while keeping process alive")
         check(wait_until(lambda: not visible_dialogs(proc.pid), 1.5) or not visible_dialogs(proc.pid), "dialog remained after choosing minimize")
         check(bool(user32.IsWindow(main)) and proc.poll() is None, "hidden-to-tray window/process must persist")
         check(tray_present(main), "tray icon must remain while hidden to tray")
-        check(not settings_path(appdata).exists(), "choosing minimize without remember must not write ui.json")
+        check(seeded_ui_unchanged(appdata), "choosing minimize without remember must not modify ui.json")
         result = ctypes.c_size_t(0)
         check(bool(user32.SendMessageTimeoutW(main, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 1000, ctypes.byref(result))) and proc.poll() is None, "message loop not responsive while hidden to tray")
         evidence["minimize_without_remember"] = {"window_visible": False, "window_handle_alive": True, "process_alive": True, "message_loop_responsive": True, "tray_icon_present": True, "ui_json_written": False}
@@ -547,11 +608,11 @@ def scenario_default_ask_cancel_minimize_direct(exe):
             raise ProbeFailure("choosing 直接关闭 without remember did not exit process")
         check(rc == 0, f"direct close exit code expected 0, got {rc}")
         check(wait_until(lambda: not tray_present(main), 3.0), "tray icon still registered after clean exit (NIM_DELETE missing)")
-        check(not settings_path(appdata).exists(), "direct close without remember must not write ui.json")
+        check(seeded_ui_unchanged(appdata), "direct close without remember must not modify ui.json")
         check(not visible_dialogs(proc.pid), "dialog window still exists after exit")
         evidence["direct_close_without_remember"] = {"exit_code": rc, "tray_icon_removed": True, "ui_json_written": False}
         evidence["appdata_files"] = list_appdata_files(appdata)
-        check(evidence["appdata_files"] == [], f"isolated APPDATA should stay empty, got {evidence['appdata_files']}")
+        check(evidence["appdata_files"] == ["WinWebDAV/ui.json"], f"only the seeded isolated ui.json should exist, got {evidence['appdata_files']}")
         return evidence
     finally:
         stop_process(proc)
@@ -701,6 +762,10 @@ def scenario_corrupt_settings_fallback(exe):
         main = find_main(proc)
         final_status = wait_refresh_settled(main)
         check("ui.json 无效" in final_status, f"startup did not surface non-blocking invalid-settings notice: {final_status[:260]!r}")
+        # 损坏文件回退默认值，其中 silent_start 缺省 true（隐藏常驻托盘）；先通过真实托盘回调显示主窗口再验证关闭行为。
+        if not visible(main):
+            restore_from_tray(main)
+            check(wait_until(lambda: visible(main) and enabled(main), 2.5), "corrupt-settings fallback window did not restore from tray")
         check("默认" in final_status and "关闭时每次询问" in final_status, f"invalid-settings notice should explain defaults: {final_status[:260]!r}")
         check(proc.poll() is None and visible(main) and enabled(main), "invalid ui.json must not crash or block startup")
         check(wait_until(lambda: tray_present(main), 2.0), "tray icon should still be installed with invalid ui.json")
@@ -728,7 +793,8 @@ def scenario_corrupt_settings_fallback(exe):
         check(wait_until(lambda: not visible(main) and proc.poll() is None, 2.5), "remembered minimize after corrupt fallback failed")
         check(wait_until(lambda: ui_path.read_bytes() != corrupt, 2.0), "explicit remember did not replace corrupt ui.json")
         saved, _ = read_settings(appdata)
-        assert_schema(saved, "minimize_to_tray")
+        # 损坏文件整份回退默认值：silent_start 缺省 true（静默启动）一并写回修复后的合法文件。
+        assert_schema(saved, "minimize_to_tray", silent_start=True)
         check(saved["default_mount_mode"] == "winfsp", "invalid file values must not leak into repaired file")
         check(list_appdata_files(appdata) == ["WinWebDAV/ui.json"], f"temporary files left behind: {list_appdata_files(appdata)}")
         evidence["repaired_after_explicit_remember"] = saved
@@ -745,6 +811,10 @@ def scenario_unavailable_appdata(exe):
         main = find_main(proc)
         final_status = wait_refresh_settled(main)
         check("APPDATA 不可用" in final_status and "关闭时每次询问" in final_status, f"missing APPDATA notice missing: {final_status[:300]!r}")
+        # APPDATA 缺失时设置无法加载/持久化，使用内存默认值（silent_start=true）；通过托盘回调显示主窗口后再继续验证。
+        if not visible(main):
+            restore_from_tray(main)
+            check(wait_until(lambda: visible(main) and enabled(main), 2.5), "missing-APPDATA window did not restore from tray")
         check(proc.poll() is None and visible(main), "missing APPDATA must not crash GUI")
         check(wait_until(lambda: tray_present(main), 2.0), "tray icon should still be installed when APPDATA missing")
         evidence = {"startup_status": final_status, "main_visible": True, "tray_icon_present": True}
@@ -796,7 +866,7 @@ def scenario_readonly_settings_file(exe):
     appdata = fresh_appdata("readonly")
     ui_path = settings_path(appdata)
     ui_path.parent.mkdir(parents=True, exist_ok=True)
-    initial = b'{\n  "schema_version": 1,\n  "close_action": "ask",\n  "default_mount_mode": "winfsp",\n  "auto_remount": []\n}\n'
+    initial = (json.dumps({**VISIBLE_SETTINGS}, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     ui_path.write_bytes(initial)
     os.chmod(ui_path, stat.S_IREAD)
     proc = launch(exe, appdata)
@@ -862,7 +932,7 @@ def scenario_tray_menu_show_from_hidden(exe):
         check(rc == 0, f"tray menu Exit after show expected 0 got {rc}")
         check(wait_until(lambda: not tray_present(main), 3.0), "tray icon not removed after clean exit")
         evidence["exit_code"] = rc
-        check(not settings_path(appdata).exists(), "show/exit menu commands without remember must not write ui.json")
+        check(seeded_ui_unchanged(appdata), "show/exit menu commands without remember must not modify ui.json")
         evidence["ui_json_written"] = False
         return evidence
     finally:
@@ -941,7 +1011,7 @@ def scenario_keyboard_cancel_paths(exe):
         send_dialog_key(VK_ESCAPE)
         check(wait_until(lambda: not visible_dialogs(proc.pid) and enabled(main), 2.5), "Esc in close dialog did not cancel")
         check(proc.poll() is None and visible(main), "Esc must return to the window without exiting")
-        check(not settings_path(appdata).exists(), "Esc cancel must not write ui.json")
+        check(seeded_ui_unchanged(appdata), "Esc cancel must not modify ui.json")
         evidence["main_esc_then_dialog_esc"] = {"dialog": summary, "canceled": True, "alive": True, "ui_json_written": False}
 
         # 主窗口 Esc -> 对话框内真实 Enter：默认按钮为取消，因此保持窗口、不保存、不退出。
@@ -952,7 +1022,7 @@ def scenario_keyboard_cancel_paths(exe):
         send_dialog_key(VK_RETURN)
         check(wait_until(lambda: not visible_dialogs(proc.pid) and enabled(main), 2.5), "Enter on default (取消) button did not cancel")
         check(proc.poll() is None and visible(main), "default Enter must cancel rather than exit/hide")
-        check(not settings_path(appdata).exists(), "default Enter cancel must not write ui.json")
+        check(seeded_ui_unchanged(appdata), "default Enter cancel must not modify ui.json")
         evidence["default_button_enter_is_cancel"] = {"dialog": summary2, "canceled": True, "alive": True, "ui_json_written": False}
 
         # 主窗口 Esc -> 对话框标题栏关闭(X)：等同取消。
@@ -963,7 +1033,7 @@ def scenario_keyboard_cancel_paths(exe):
         user32.PostMessageW(dialog, WM_CLOSE, 0, 0)
         check(wait_until(lambda: not visible_dialogs(proc.pid) and enabled(main), 2.5), "closing dialog via title-bar X did not cancel")
         check(proc.poll() is None and visible(main), "X on close dialog must keep window visible/alive")
-        check(not settings_path(appdata).exists(), "X cancel must not write ui.json")
+        check(seeded_ui_unchanged(appdata), "X cancel must not modify ui.json")
         evidence["dialog_titlebar_x_is_cancel"] = {"dialog": summary3, "canceled": True, "alive": True, "ui_json_written": False}
 
         # 收尾：对话框直接关闭（不勾记住）退出 0，临时 APPDATA 保持空。
@@ -979,7 +1049,139 @@ def scenario_keyboard_cancel_paths(exe):
         check(rc == 0, f"cleanup exit expected 0 got {rc}")
         evidence["cleanup_exit_code"] = rc
         evidence["appdata_files"] = list_appdata_files(appdata)
-        check(evidence["appdata_files"] == [], f"cancel-only keyboard scenario must leave APPDATA empty: {evidence['appdata_files']}")
+        check(evidence["appdata_files"] == ["WinWebDAV/ui.json"], f"cancel-only keyboard scenario must keep only the seeded ui.json: {evidence['appdata_files']}")
+        return evidence
+    finally:
+        stop_process(proc)
+        force_rmtree(appdata)
+
+
+def scenario_adaptive_resize_and_min_track(exe):
+    """自适应窗口回归：可缩放样式、最小整窗跟踪尺寸、最小/放大时的控件自适应与页面可达性。"""
+    appdata = fresh_appdata("adaptive-resize")
+    proc = launch(exe, appdata)
+    try:
+        main = find_main(proc)
+        wait_refresh_settled(main)
+        check(proc.poll() is None and visible(main), "resize fixture window not ready")
+
+        class MINMAXINFO(ctypes.Structure):
+            _fields_ = [("ptReserved", wintypes.POINT), ("ptMaxSize", wintypes.POINT), ("ptMaxPosition", wintypes.POINT), ("ptMinTrackSize", wintypes.POINT), ("ptMaxTrackSize", wintypes.POINT)]
+
+        u = user32
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.MapWindowPoints.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.POINTER(wintypes.POINT), ctypes.c_uint]
+        u.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.BOOL]
+        u.GetDpiForWindow.argtypes = [wintypes.HWND]
+        u.GetDpiForWindow.restype = wintypes.UINT
+
+        dpi = int(u.GetDpiForWindow(main) or 96)
+        dpi = dpi if dpi >= 48 else 96
+        s = lambda dip: (dip * dpi + 48) // 96
+
+        def client_size():
+            rc = wintypes.RECT()
+            u.GetClientRect(main, ctypes.byref(rc))
+            return rc.right - rc.left, rc.bottom - rc.top
+
+        def rel(cid):
+            h = int(u.GetDlgItem(main, cid) or 0)
+            check(h != 0 and visible(h), f"control {cid} missing/hidden")
+            rc = wintypes.RECT()
+            u.GetWindowRect(h, ctypes.byref(rc))
+            pt = wintypes.POINT(rc.left, rc.top)
+            u.MapWindowPoints(0, main, ctypes.byref(pt), 1)
+            return pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top
+
+        def inside(cw, ch, cid, name):
+            x, y, w, h = rel(cid)
+            check(x >= 0 and y >= 0 and x + w <= cw + 1 and y + h <= ch + 1, f"{name}: control {cid} outside client {cw}x{ch}: {(x, y, w, h)}")
+            return w, h
+
+        style = int(u.GetWindowLongPtrW(main, GWL_STYLE)) & 0xFFFFFFFF
+        check((style & 0x00040000) != 0, "main window missing WS_THICKFRAME (not resizable)")
+        check((style & 0x00010000) != 0, "main window missing WS_MAXIMIZEBOX")
+        check((style & 0x00020000) != 0, "main window missing WS_MINIMIZEBOX")
+        info = MINMAXINFO()
+        u.SendMessageW(main, 0x0024, 0, ctypes.addressof(info))
+        cw, ch = client_size()
+        wr = wintypes.RECT()
+        u.GetWindowRect(main, ctypes.byref(wr))
+        overhead_w, overhead_h = (wr.right - wr.left) - cw, (wr.bottom - wr.top) - ch
+        check(info.ptMinTrackSize.x == overhead_w + s(900), f"min track width {info.ptMinTrackSize.x} != frame {overhead_w}+{s(900)}")
+        check(info.ptMinTrackSize.y == overhead_h + s(680), f"min track height {info.ptMinTrackSize.y} != frame {overhead_h}+{s(680)}")
+
+        # 缩到最小允许整窗尺寸：客户区应等于 900×680 DIP；四页控件均在客户区内。
+        u.MoveWindow(main, wr.left, wr.top, info.ptMinTrackSize.x, info.ptMinTrackSize.y, True)
+        check(wait_until(lambda: abs(client_size()[0] - s(900)) <= 1 and abs(client_size()[1] - s(680)) <= 1, 2.0), f"minimum client not reached: {client_size()} expected {(s(900), s(680))}")
+        cw, ch = client_size()
+        url_min_w, _ = inside(cw, ch, 1009, "min home url")
+        inside(cw, ch, 1014, "min connect")
+        inside(cw, ch, 1016, "min global status")
+        inside(cw, ch, 1238, "min manage profiles")
+        # 已挂载
+        nav_mount = int(u.GetDlgItem(main, 1202) or 0)
+        check(nav_mount != 0, "nav mount id=1202 missing")
+        u.SendMessageW(nav_mount, BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1001) or 0)), 2.0), "Mount page not visible after nav click")
+        list_min_w, list_min_h = inside(cw, ch, 1001, "min drive list")
+        inside(cw, ch, 1002, "min refresh")
+        inside(cw, ch, 1003, "min disconnect")
+        inside(cw, ch, 1004, "min open explorer")
+        inside(cw, ch, 1242, "min mount inline status")
+        # 设置
+        u.SendMessageW(int(u.GetDlgItem(main, 1203) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1226) or 0)), 2.0), "Settings page not visible after nav click")
+        for cid, name in ((1226, "language"), (1018, "mode"), (1017, "autostart"), (1230, "auto-connect"), (1237, "silent-start"), (1232, "cache edit"), (1233, "cache browse"), (1234, "cache reset"), (1243, "settings inline status")):
+            inside(cw, ch, cid, f"min {name}")
+        ex, _, ew, _ = rel(1232)
+        bx, _, bw, _ = rel(1233)
+        rx, _, rw, _ = rel(1234)
+        check(ex + ew <= bx and bx + bw <= rx and ew >= s(140), f"min settings cache row overlaps or too narrow: edit={(ex, ew)} browse={(bx, bw)} reset={(rx, rw)}")
+        # 关于与许可：摘要 + 二级全文
+        u.SendMessageW(int(u.GetDlgItem(main, 1204) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1117) or 0)), 2.0), "About summary not visible after nav click")
+        inside(cw, ch, 1117, "min copyright")
+        inside(cw, ch, 1118, "min license url")
+        inside(cw, ch, 1239, "min license button")
+        u.SendMessageW(int(u.GetDlgItem(main, 1239) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1223) or 0)), 2.0), "license secondary view not visible")
+        detail_min_w, detail_min_h = inside(cw, ch, 1223, "min license detail")
+        inside(cw, ch, 1240, "min license back")
+        u.SendMessageW(int(u.GetDlgItem(main, 1240) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1239) or 0)), 2.0), "license back failed")
+
+        # 放大到 1300×880 DIP 客户区：可伸展控件同步增大，底部状态栏贴底。
+        u.MoveWindow(main, wr.left, wr.top, overhead_w + s(1300), overhead_h + s(880), True)
+        check(wait_until(lambda: abs(client_size()[0] - s(1300)) <= 1 and abs(client_size()[1] - s(880)) <= 1, 2.0), f"grown client not reached: {client_size()} expected {(s(1300), s(880))}")
+        cw, ch = client_size()
+        u.SendMessageW(int(u.GetDlgItem(main, 1201) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1009) or 0)), 2.0), "Home page not visible after growing")
+        url_big_w, _ = inside(cw, ch, 1009, "big home url")
+        status_y = rel(1016)[1]
+        check(url_big_w > url_min_w and status_y > s(680) - s(44), f"home did not adapt when grown: url {url_min_w}->{url_big_w}, status_y={status_y}")
+        u.SendMessageW(int(u.GetDlgItem(main, 1202) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1001) or 0)), 2.0), "Mount page not visible after growing")
+        list_big_w, list_big_h = inside(cw, ch, 1001, "big drive list")
+        check(list_big_w > list_min_w and list_big_h > list_min_h, f"drive list did not grow: {list_min_w}x{list_min_h} -> {list_big_w}x{list_big_h}")
+        u.SendMessageW(int(u.GetDlgItem(main, 1204) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1117) or 0)), 2.0), "About page not visible after growing")
+        u.SendMessageW(int(u.GetDlgItem(main, 1239) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1223) or 0)), 2.0), "license view not visible after growing")
+        detail_big_w, detail_big_h = inside(cw, ch, 1223, "big license detail")
+        check(detail_big_w > detail_min_w and detail_big_h > detail_min_h, f"license detail did not grow: {detail_min_w}x{detail_min_h} -> {detail_big_w}x{detail_big_h}")
+        evidence = {
+            "dpi": dpi,
+            "style_resizable": True,
+            "min_track": [info.ptMinTrackSize.x, info.ptMinTrackSize.y],
+            "min_client": [s(900), s(680)],
+            "grown_client": [cw, ch],
+            "home_url_w": [url_min_w, url_big_w],
+            "drive_list": [list_min_w, list_min_h, list_big_w, list_big_h],
+            "license_detail": [detail_min_w, detail_min_h, detail_big_w, detail_big_h],
+            "global_status_y_at_grown": status_y,
+        }
         return evidence
     finally:
         stop_process(proc)
@@ -996,6 +1198,7 @@ SCENARIOS = [
     ("corrupt_settings_fallback_and_repair", scenario_corrupt_settings_fallback),
     ("unavailable_appdata_fallback", scenario_unavailable_appdata),
     ("readonly_settings_file_fallback", scenario_readonly_settings_file),
+    ("adaptive_resize_and_min_track", scenario_adaptive_resize_and_min_track),
 ]
 
 

@@ -16,15 +16,17 @@ use windows_sys::Win32::UI::Controls::{
     LVM_ENSUREVISIBLE, LVM_GETNEXTITEM, LVM_INSERTITEMW, LVM_SETITEMSTATE, LVM_SETITEMTEXTW,
     LVNI_SELECTED, LVN_ITEMCHANGED, NMHDR, NM_DBLCLK,
 };
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Shell::{ShellExecuteW, NIN_SELECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic, IsWindow,
-    PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    BringWindowToTop, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindow, PostMessageW,
+    PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, BN_CLICKED, CBN_SELCHANGE, GWLP_USERDATA, IDCANCEL, IDOK,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL,
-    WM_QUERYENDSESSION, WM_RBUTTONUP,
+    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ENDSESSION, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY,
+    WM_NOTIFY, WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SIZE,
 };
 use winwebdav_core::{
     switch_data_dir, winfsp_availability, ConnectionProfile, CoreResult, DriveInfo,
@@ -70,6 +72,8 @@ pub struct PendingJob {
     pub request_id: u64,
     /// 提交前拥有键盘焦点的控件；完成后若仍可用则恢复焦点。
     pub restore_focus: HWND,
+    /// 后台结果应显示在哪个页面的内联状态区（连接页/挂载页/设置页）或底部全局状态。
+    pub status_target: StatusTarget,
 }
 
 /// 需要在消息循环中、AppState 借用之外执行的 UI 动作。
@@ -86,6 +90,12 @@ enum UiAction {
     AskClose,
     /// 在消息循环中打开原生文件夹选择器；期间不持有 AppState 借用。
     PickCacheDirectory,
+    /// 恢复默认数据目录前的确认（在消息循环中执行）。
+    ResetCacheDirectory,
+    /// 弹出首页「管理配置…」菜单并在返回后执行选择（在消息循环中执行）。
+    ShowProfileMenu { can_delete: bool },
+    /// 查看长状态/错误全文（在消息循环中弹出只读对话框）。
+    ShowDetails { text: String },
     MinimizeToTray,
     Exit(ExitTrigger),
     /// 后台 shutdown 已 clean 且 auto_remount 已清理；在 AppState 借用之外移除托盘/销毁窗口。
@@ -99,8 +109,10 @@ pub struct AppState {
     pub active_page: Page,
     pub dpi: u32,
     pub font: HGDIOBJ,
-    /// 品牌、页面标题和卡片标题共用的半粗体标题字体。
+    /// 品牌、卡片/分组标题共用的半粗体标题字体（11pt）。
     pub heading_font: HGDIOBJ,
+    /// 页面标题字体（16pt 半粗）。
+    pub page_title_font: HGDIOBJ,
     pub layout: Layout,
     pub controls: Controls,
     pub service: Option<Arc<WinWebDavService>>,
@@ -150,6 +162,32 @@ pub struct AppState {
     pub winfsp_status: Option<WinFspAvailability>,
     /// 后台 shutdown 已 clean：下一次 pump_ui_actions 在借用之外完成退出收尾。
     pub pending_finalize_exit: bool,
+    /// 各页卡片底部内联状态：级别 + 原始全文（用于「详情」）。
+    home_status_level: StatusLevel,
+    home_status_text: String,
+    mount_status_level: StatusLevel,
+    mount_status_text: String,
+    settings_status_level: StatusLevel,
+    settings_status_text: String,
+    /// 底部一行全局状态（后台/跨页消息）的原始全文。
+    global_status_text: String,
+    /// 关于页：是否正在显示完整开源许可与第三方声明的二级视图。
+    pub about_license_open: bool,
+    /// 延迟 UI 动作标志（在消息循环中、释放 AppState 借用后执行模态调用）。
+    pending_profile_menu: bool,
+    pending_reset_cache: bool,
+    pending_show_details: bool,
+    /// 当前在途任务的结果反馈目标（由 PendingJob 带入）。
+    job_target: StatusTarget,
+}
+
+/// 任务/反馈的落点：页面内联状态或底部全局状态。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StatusTarget {
+    Global,
+    Home,
+    Mount,
+    Settings,
 }
 
 impl AppState {
@@ -196,6 +234,7 @@ impl AppState {
             dpi,
             font: std::ptr::null_mut(),
             heading_font: std::ptr::null_mut(),
+            page_title_font: std::ptr::null_mut(),
             layout,
             controls,
             service: None,
@@ -207,6 +246,18 @@ impl AppState {
             queue,
             alive: Arc::new(AtomicBool::new(true)),
             status_level: StatusLevel::Normal,
+            home_status_level: StatusLevel::Info,
+            home_status_text: String::new(),
+            mount_status_level: StatusLevel::Info,
+            mount_status_text: String::new(),
+            settings_status_level: StatusLevel::Info,
+            settings_status_text: String::new(),
+            global_status_text: String::new(),
+            about_license_open: false,
+            pending_profile_menu: false,
+            pending_reset_cache: false,
+            pending_show_details: false,
+            job_target: StatusTarget::Global,
             columns_ready: false,
             settings: loaded.settings,
             store,
@@ -241,27 +292,30 @@ impl AppState {
         self.apply_layout();
 
         let c = self.controls;
-        // 霜蓝线稿外观：品牌/页面标题/导航/瓷白卡片标题使用半粗体，建立清晰视觉层级。
+        // 霜蓝线稿外观：品牌/卡片与分组标题使用 11pt 半粗；页面标题使用 16pt 半粗；正文 9pt。
+        // 导航项使用正文字体并作为普通列表项绘制，不再用大号实心按钮。
         let heading = win::create_heading_font(self.dpi);
         if !heading.is_null() {
             self.heading_font = heading as HGDIOBJ;
             win::apply_font_to(
                 &[
                     c.caption,
-                    c.page_title,
-                    c.nav_home,
-                    c.nav_mount,
-                    c.nav_settings,
-                    c.nav_about,
                     c.group_drives,
                     c.group_settings,
-                    c.group_preferences,
-                    c.about_card,
+                    c.settings_group_general,
+                    c.settings_group_startup,
+                    c.settings_group_advanced,
+                    c.about_app_name,
                 ],
                 heading,
             );
         }
-        // 三个下拉框均按当前语言构建；盘符/挂载方式保留当前选择，语言框勾选当前语言。
+        let title_font = win::create_page_title_font(self.dpi);
+        if !title_font.is_null() {
+            self.page_title_font = title_font as HGDIOBJ;
+            win::apply_font_to(&[c.page_title], title_font);
+        }
+        // 下拉框均按当前语言构建；盘符/挂载方式保留当前选择，语言框勾选当前语言。
         self.rebuild_drive_choices();
         self.rebuild_mode_choices();
         self.rebuild_language_combo();
@@ -276,10 +330,11 @@ impl AppState {
         win::set_check(c.auto_connect_check, self.settings.auto_connect);
         win::set_check(c.silent_start_check, self.settings.silent_start);
         self.update_cache_path_text();
-        // 关于页只读声明全文（编译期内嵌完整 THIRD-PARTY-NOTICES）与设置页单选初始回显。
+        // 完整声明全文（编译期内嵌完整 THIRD-PARTY-NOTICES）仅在关于页二级视图显示。
         win::set_text(c.about_detail, &to_edit_text(&about::about_detail_text()));
         self.sync_close_action_controls();
         self.active_page = Page::Home;
+        self.about_license_open = false;
         self.apply_page_visibility(Some(Page::Home));
         self.update_page_chrome();
         self.update_password_cue();
@@ -384,7 +439,7 @@ impl AppState {
         let language = i18n::current_native_name();
         match save_result {
             Ok(()) => {
-                self.set_status(
+                self.set_settings_status(
                     StatusLevel::Info,
                     &tf("app.status.language_switched", &[("language", language)]),
                 );
@@ -394,7 +449,7 @@ impl AppState {
                     "app.status.language_switch_save_failed",
                     &[("language", language), ("error", &error.to_string())],
                 );
-                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+                self.show_settings_and_balloon(StatusLevel::Warning, &text, true);
             }
         }
     }
@@ -410,52 +465,45 @@ impl AppState {
         win::set_text(c.refresh, t("win.refresh"));
         win::set_text(c.disconnect, t("win.disconnect"));
         win::set_text(c.open_explorer, t("win.open_explorer"));
-        win::set_text(c.hint_drive, t("win.hint.drive"));
         win::set_text(c.group_settings, t("win.group.settings"));
         win::set_text(c.label_profile, t("win.label.profile"));
-        win::set_text(c.new_profile, t("win.new_profile"));
-        win::set_text(c.delete_profile, t("win.delete_profile"));
+        win::set_text(c.manage_profiles, t("win.manage_profiles"));
         win::set_text(c.label_name, t("win.label.name"));
-        win::set_text(c.hint_name, t("win.hint.name"));
         win::set_text(c.label_url, t("win.label.url"));
-        win::set_text(c.hint_url, t("win.hint.url"));
         win::set_text(c.label_drive, t("win.label.drive"));
-        win::set_text(c.hint_drive_mode, t("win.hint.drive_mode"));
-        win::set_text(c.label_mode, t("win.label.mode"));
         win::set_text(c.label_username, t("win.label.username"));
         win::set_text(c.label_password, t("win.label.password"));
         win::set_text(c.remember_check, t("win.remember"));
+        win::set_text(c.connect, t("win.connect"));
+        win::set_text(c.save_profile, t("win.save_profile"));
+        win::set_text(c.settings_group_general, t("win.settings.general"));
+        win::set_text(c.label_language, t("win.label.language"));
+        win::set_text(c.label_mode, t("win.label.mode"));
+        win::set_text(c.label_close_section, t("win.label.close_section"));
+        win::set_text(c.radio_close_ask, t("win.radio.close_ask"));
+        win::set_text(c.radio_close_minimize, t("win.radio.close_minimize"));
+        win::set_text(c.radio_close_exit, t("win.radio.close_exit"));
+        win::set_text(c.settings_group_startup, t("win.settings.startup"));
         win::set_text(c.autostart_check, t("win.autostart"));
         win::set_text(c.auto_connect_check, t("win.auto_connect"));
         win::set_text(c.silent_start_check, t("win.silent_start"));
-        win::set_text(c.group_preferences, t("win.group.preferences"));
-        win::set_text(c.about_card, t("win.group.about"));
-        for card in [
-            c.group_drives,
-            c.group_settings,
-            c.group_preferences,
-            c.about_card,
-        ] {
+        win::set_text(c.settings_group_advanced, t("win.settings.advanced"));
+        win::set_text(c.label_cache_dir, t("win.label.cache_dir"));
+        win::set_text(c.cache_browse, t("win.cache.browse"));
+        win::set_text(c.cache_reset, t("win.cache.reset"));
+        win::set_text(c.details_btn, t("win.details"));
+        for card in [c.group_drives, c.group_settings] {
             // SAFETY: card 为当前线程创建的 owner-draw 卡片；文字变化后请求重绘标题。
             unsafe {
                 InvalidateRect(card, std::ptr::null(), 1);
             }
         }
-        win::set_text(c.label_cache_dir, t("win.label.cache_dir"));
-        win::set_text(c.cache_browse, t("win.cache.browse"));
-        win::set_text(c.cache_reset, t("win.cache.reset"));
-        win::set_text(c.hint_cache, t("win.hint.cache"));
         self.update_cache_path_text();
-        win::set_text(c.label_language, t("win.label.language"));
-        win::set_text(c.label_close_section, t("win.label.close_section"));
-        win::set_text(c.radio_close_ask, t("win.radio.close_ask"));
-        win::set_text(c.radio_close_minimize, t("win.radio.close_minimize"));
-        win::set_text(c.radio_close_exit, t("win.radio.close_exit"));
-        win::set_text(c.hint_preferences, t("win.hint.preferences"));
-        win::set_text(c.connect, t("win.connect"));
-        win::set_text(c.save_profile, t("win.save_profile"));
-        win::set_text(c.hint_connect, t("win.hint.connect"));
-        win::set_text(c.label_status, t("win.label.status"));
+        win::set_text(
+            c.about_app_name,
+            &tf("win.about.app_name", &[("version", APP_VERSION)]),
+        );
+        win::set_text(c.about_tagline, t("page.about.subtitle"));
         win::set_text(c.license_note, crate::license::license_brief_note());
         win::set_text(
             c.license_third_party,
@@ -463,9 +511,9 @@ impl AppState {
         );
         win::set_text(c.about_repo_link, about::project_repo_link_text());
         win::set_text(c.about_author_link, about::author_github_link_text());
-        win::set_text(c.about_rs_link, about::winfsp_rs_link_text());
+        win::set_text(c.about_license_btn, t("win.about.license_btn"));
+        win::set_text(c.about_license_back, t("win.about.license_back"));
         win::set_text(c.about_detail, &to_edit_text(&about::about_detail_text()));
-
         self.rebuild_drive_choices();
         self.rebuild_mode_choices();
         self.rebuild_language_combo();
@@ -484,6 +532,7 @@ impl AppState {
         if self.tray.is_added() {
             self.refresh_tray_tip();
         }
+        self.sync_details_button();
         // SAFETY: hwnd 属于当前 UI 线程；仅请求重绘已更新的文字，不改变可见性或焦点。
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
@@ -501,72 +550,75 @@ impl AppState {
         win::place(c.nav_settings, l.nav_settings, None);
         win::place(c.nav_about, l.nav_about, None);
         win::place(c.page_title, l.page_title, None);
-        win::place(c.page_subtitle, l.page_subtitle, None);
+        // 已挂载
         win::place(c.group_drives, l.group_drives, None);
         win::place(c.mount_summary, l.mount_summary, None);
         win::place(c.list, l.list, None);
         win::place(c.refresh, l.refresh, None);
         win::place(c.disconnect, l.disconnect, None);
         win::place(c.open_explorer, l.open_explorer, None);
-        win::place(c.hint_drive, l.hint_drive, None);
+        win::place(c.mount_status, l.mount_status, None);
+        // 连接
         win::place(c.group_settings, l.group_settings, None);
         win::place(c.label_profile, l.label_profile, None);
         win::place(c.profile_combo, l.profile_combo, combo_h);
-        win::place(c.new_profile, l.new_profile, None);
-        win::place(c.delete_profile, l.delete_profile, None);
+        win::place(c.manage_profiles, l.manage_profiles, None);
         win::place(c.label_name, l.label_name, None);
         win::place(c.name_edit, l.name_edit, None);
-        win::place(c.hint_name, l.hint_name, None);
         win::place(c.label_url, l.label_url, None);
         win::place(c.url_edit, l.url_edit, None);
-        win::place(c.hint_url, l.hint_url, None);
         win::place(c.label_drive, l.label_drive, None);
         win::place(c.drive_combo, l.drive_combo, combo_h);
-        win::place(c.hint_drive_mode, l.hint_drive_mode, None);
-        win::place(c.label_mode, l.label_mode, None);
-        win::place(c.mode_combo, l.mode_combo, combo_h);
         win::place(c.label_username, l.label_username, None);
         win::place(c.username_edit, l.username_edit, None);
         win::place(c.label_password, l.label_password, None);
         win::place(c.password_edit, l.password_edit, None);
         win::place(c.remember_check, l.remember_check, None);
-        win::place(c.autostart_check, l.autostart_check, None);
-        win::place(c.auto_connect_check, l.auto_connect_check, None);
-        win::place(c.silent_start_check, l.silent_start_check, None);
         win::place(c.connect, l.connect, None);
         win::place(c.save_profile, l.save_profile, None);
-        win::place(c.hint_connect, l.hint_connect, None);
-        win::place(c.label_status, l.label_status, None);
-        win::place(c.status_edit, l.status_edit, None);
-        // 常显许可栏：只读文本，随 DPI 调整重新放置；不参与控件启用/禁用与 Tab 顺序。
-        win::place(c.license_copyright, l.license_copyright, None);
-        win::place(c.license_url, l.license_url, None);
-        win::place(c.license_note, l.license_note, None);
-        win::place(c.license_third_party, l.license_third_party, None);
+        win::place(c.home_status, l.home_status, None);
+        // 设置
         win::place(c.group_preferences, l.group_preferences, None);
+        win::place(c.settings_group_general, l.settings_group_general, None);
         win::place(c.label_language, l.label_language, None);
         win::place(c.language_combo, l.language_combo, combo_h);
-        win::place(c.label_cache_dir, l.label_cache_dir, None);
-        win::place(c.cache_dir_edit, l.cache_dir_edit, None);
-        win::place(c.cache_browse, l.cache_browse, None);
-        win::place(c.cache_reset, l.cache_reset, None);
-        win::place(c.hint_cache, l.hint_cache, None);
+        win::place(c.label_mode, l.label_mode, None);
+        win::place(c.mode_combo, l.mode_combo, combo_h);
         win::place(c.label_close_section, l.label_close_section, None);
         win::place(c.radio_close_ask, l.radio_close_ask, None);
         win::place(c.radio_close_minimize, l.radio_close_minimize, None);
         win::place(c.radio_close_exit, l.radio_close_exit, None);
-        win::place(c.hint_preferences, l.hint_preferences, None);
+        win::place(c.settings_group_startup, l.settings_group_startup, None);
+        win::place(c.autostart_check, l.autostart_check, None);
+        win::place(c.auto_connect_check, l.auto_connect_check, None);
+        win::place(c.silent_start_check, l.silent_start_check, None);
+        win::place(c.settings_group_advanced, l.settings_group_advanced, None);
+        win::place(c.label_cache_dir, l.label_cache_dir, None);
+        win::place(c.cache_dir_edit, l.cache_dir_edit, None);
+        win::place(c.cache_browse, l.cache_browse, None);
+        win::place(c.cache_reset, l.cache_reset, None);
+        win::place(c.settings_status, l.settings_status, None);
+        // 关于与许可
         win::place(c.about_card, l.about_card, None);
+        win::place(c.about_app_name, l.about_app_name, None);
+        win::place(c.about_tagline, l.about_tagline, None);
         win::place(c.about_repo_link, l.about_repo_link, None);
         win::place(c.about_author_link, l.about_author_link, None);
-        win::place(c.about_rs_link, l.about_rs_link, None);
+        win::place(c.license_copyright, l.license_copyright, None);
+        win::place(c.license_url, l.license_url, None);
+        win::place(c.license_note, l.license_note, None);
+        win::place(c.license_third_party, l.license_third_party, None);
+        win::place(c.about_license_btn, l.about_license_btn, None);
         win::place(c.about_detail, l.about_detail, None);
+        win::place(c.about_license_back, l.about_license_back, None);
+        // 底部一行全局状态
+        win::place(c.status_edit, l.status_edit, None);
+        win::place(c.details_btn, l.details_btn, None);
         self.update_list_columns();
     }
 
-    /// 按当前页切换子控件可见性：隐藏页不参与命中、Tab 遍历与键盘默认动作；全局状态条与导航始终可见。
-    /// 显示 `page` 指定页的全部控件并隐藏其余页内控件；`page` 为 `None` 时只隐藏全部页内控件，
-    /// 始终可见的品牌、导航、页标题与状态区保持显示。
+    /// 按当前页切换子控件可见性：隐藏页不参与命中、Tab 遍历与键盘默认动作；
+    /// 全局一行状态与导航始终可见；底部「查看详情」由当前上下文是否有长文本决定。
     fn apply_page_visibility(&self, page: Option<Page>) {
         let c = self.controls;
         let home = page == Some(Page::Home);
@@ -574,98 +626,57 @@ impl AppState {
         let settings = page == Some(Page::Settings);
         let about = page == Some(Page::About);
         for h in [
-            c.group_settings,
-            c.label_profile,
-            c.profile_combo,
-            c.new_profile,
-            c.delete_profile,
-            c.label_name,
-            c.name_edit,
-            c.hint_name,
-            c.label_url,
-            c.url_edit,
-            c.hint_url,
-            c.label_drive,
-            c.drive_combo,
-            c.hint_drive_mode,
-            c.label_username,
-            c.username_edit,
-            c.label_password,
-            c.password_edit,
-            c.remember_check,
-            c.connect,
-            c.save_profile,
-            c.hint_connect,
+            c.group_settings, c.label_profile, c.profile_combo, c.manage_profiles, c.label_name,
+            c.name_edit, c.label_url, c.url_edit, c.label_drive, c.drive_combo, c.label_username,
+            c.username_edit, c.label_password, c.password_edit, c.remember_check, c.connect,
+            c.save_profile, c.home_status,
         ] {
             win::show_control(h, home);
         }
         for h in [
-            c.group_drives,
-            c.mount_summary,
-            c.list,
-            c.refresh,
-            c.disconnect,
-            c.open_explorer,
-            c.hint_drive,
+            c.group_drives, c.mount_summary, c.list, c.refresh, c.disconnect, c.open_explorer,
+            c.mount_status,
         ] {
             win::show_control(h, mount);
         }
         for h in [
-            c.group_preferences,
-            c.label_language,
-            c.language_combo,
-            c.label_mode,
-            c.mode_combo,
-            c.autostart_check,
-            c.auto_connect_check,
-            c.silent_start_check,
-            c.label_cache_dir,
-            c.cache_dir_edit,
-            c.cache_browse,
-            c.cache_reset,
-            c.hint_cache,
-            c.label_close_section,
-            c.radio_close_ask,
-            c.radio_close_minimize,
-            c.radio_close_exit,
-            c.hint_preferences,
+            c.group_preferences, c.settings_group_general, c.label_language, c.language_combo,
+            c.label_mode, c.mode_combo, c.label_close_section, c.radio_close_ask,
+            c.radio_close_minimize, c.radio_close_exit, c.settings_group_startup,
+            c.autostart_check, c.auto_connect_check, c.silent_start_check,
+            c.settings_group_advanced, c.label_cache_dir, c.cache_dir_edit, c.cache_browse,
+            c.cache_reset, c.settings_status,
         ] {
             win::show_control(h, settings);
         }
+        // 关于与许可：摘要视图与完整声明二级视图互斥显示，共用同一张卡片。
+        let about_summary = about && !self.about_license_open;
+        let about_license = about && self.about_license_open;
         for h in [
-            c.license_copyright,
-            c.license_url,
-            c.license_note,
-            c.license_third_party,
-            c.about_card,
-            c.about_repo_link,
-            c.about_author_link,
-            c.about_rs_link,
-            c.about_detail,
+            c.about_app_name, c.about_tagline, c.about_repo_link, c.about_author_link,
+            c.license_copyright, c.license_url, c.license_note, c.license_third_party,
+            c.about_license_btn,
         ] {
-            win::show_control(h, about);
+            win::show_control(h, about_summary);
         }
-        // 始终可见：品牌、四导航、页标题/副标题、全局状态条（其内容切页不清空）。
+        for h in [c.about_detail, c.about_license_back] {
+            win::show_control(h, about_license);
+        }
+        win::show_control(c.about_card, about);
+        // 始终可见：品牌、导航（含左下角关于入口）、页标题、底部一行全局状态。
         for h in [
-            c.caption,
-            c.nav_home,
-            c.nav_mount,
-            c.nav_settings,
-            c.nav_about,
-            c.page_title,
-            c.page_subtitle,
-            c.label_status,
+            c.caption, c.nav_home, c.nav_mount, c.nav_settings, c.nav_about, c.page_title,
             c.status_edit,
         ] {
             win::show_control(h, true);
         }
+        self.sync_details_button();
     }
 
-    /// 同步页标题、副标题、导航选中标记与挂载摘要。
+    /// 同步页标题、导航选中标记与挂载摘要。
     fn update_page_chrome(&self) {
         let c = self.controls;
         win::set_text(c.page_title, self.active_page.title());
-        win::set_text(c.page_subtitle, self.active_page.subtitle());
         for page in Page::ALL {
             let h = match page {
                 Page::Home => c.nav_home,
@@ -673,9 +684,8 @@ impl AppState {
                 Page::Settings => c.nav_settings,
                 Page::About => c.nav_about,
             };
-            // 选中状态由 theme 的暖橙圆点与墨蓝底绘制，文本保持纯标签。
             win::set_text(h, page.label());
-            // SAFETY: h 为当前窗口导航按钮；文本/选中页变化后请求重绘 owner-draw 外观。
+            // SAFETY: h 为当前窗口导航/关于入口；文本/选中页变化后请求重绘 owner-draw 外观。
             unsafe {
                 InvalidateRect(h, std::ptr::null(), 1);
             }
@@ -740,27 +750,35 @@ impl AppState {
                     c.nav_settings
                 }
             }
-            Page::About => c.about_detail,
+            Page::About => {
+                if self.about_license_open {
+                    c.about_detail
+                } else {
+                    c.about_license_btn
+                }
+            }
         };
         if win::is_visible(target) {
             win::set_focus(target);
         }
     }
 
-    /// 导航切页：只改可见性与焦点；状态区消息/级别原样保留，业务任务不中断。
+    /// 导航切页：只改可见性与焦点；全局状态消息/级别原样保留，业务任务不中断。
     ///
     /// 主窗口全程保持可见：不再隐藏/重新显示顶层窗口（那会让 DWM 移除并重建窗口表面，整窗闪动）。
     /// 换页时先用不透明的旧画面快照 `ClientSnapshot` 盖住客户区，再在快照下方同步完成：
     /// 1. 隐藏全部页内控件并擦除父窗口背景——此时旧页像素区域不再被 `WS_CLIPCHILDREN` 排除；
-    /// 2. 为带分组框的页面重铺原版白色卡片底，再显示并更新新页控件、文字、状态与焦点；
-    /// 3. 强制整窗重绘完成后销毁快照，一次性露出完整新页，避免“旧页→空白→逐控件出现”的中间帧。
+    /// 2. 为当前页重铺白色卡片底，再显示并更新新页控件、文字、状态与焦点；
+    /// 3. 强制整窗重绘完成后销毁快照，一次性露出完整新页，避免"旧页→空白→逐控件出现"的中间帧。
     fn switch_page(&mut self, page: Page) {
         if self.exit.is_exiting() {
             return;
         }
         let changed = self.active_page != page;
-        // 先用当前界面像素盖住客户区，再在快照下方完成“隐藏旧页控件→擦除背景→显示并绘制新页”。
-        // 快照不透明且位于最上层，换页期间的空白/半成品重绘不会呈现给用户；新页整窗重绘完成后才揭示。
+        // 离开/重进关于页时总是回到摘要视图；完整声明由页内二级入口打开。
+        if changed {
+            self.about_license_open = false;
+        }
         let snapshot = if changed {
             win::ClientSnapshot::cover(self.hwnd)
         } else {
@@ -769,13 +787,11 @@ impl AppState {
         if changed {
             self.apply_page_visibility(None);
             win::erase_client_background_now(self.hwnd);
-            // 原版在顶层重新显示时，透明分组框内部露出的是新表面白色；这里显式保留同样的白色卡片底，
-            // 否则 Home/Mount/Settings 的分组框内部会变成父窗口灰色，与冷启动及原版观感不一致。
             let card = match page {
                 Page::Home => Some(self.layout.group_settings),
                 Page::Mount => Some(self.layout.group_drives),
                 Page::Settings => Some(self.layout.group_preferences),
-                Page::About => None,
+                Page::About => Some(self.layout.about_card),
             };
             if let Some(card) = card {
                 win::paint_white_card(self.hwnd, card);
@@ -812,16 +828,8 @@ impl AppState {
             Ok(()) => {
                 self.settings = candidate;
                 self.startup_notice = None;
+                // 成功由单选控件本身回显，不再写状态消息。
                 self.sync_close_action_controls();
-                let label = t(match desired {
-                    CloseAction::Ask => "close_action.ask",
-                    CloseAction::MinimizeToTray => "close_action.minimize",
-                    CloseAction::Exit => "close_action.exit",
-                });
-                self.set_status(
-                    StatusLevel::Info,
-                    &tf("app.status.close_saved", &[("label", label)]),
-                );
             }
             Err(error) => {
                 // self.settings.close_action 保持原值；把三个单选回滚显示原设置。
@@ -835,7 +843,7 @@ impl AppState {
                     "app.status.close_save_failed",
                     &[("error", &error.to_string()), ("label", label)],
                 );
-                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+                self.show_settings_and_balloon(StatusLevel::Warning, &text, true);
             }
         }
     }
@@ -847,12 +855,33 @@ impl AppState {
         }
     }
 
+    /// 打开关于页的「完整开源许可与第三方声明」二级视图（同一主窗口内切换可见控件）。
+    fn show_about_license_view(&mut self) {
+        if self.active_page != Page::About {
+            return;
+        }
+        self.about_license_open = true;
+        self.apply_page_visibility(Some(Page::About));
+        self.focus_active_page();
+        win::redraw_all_now(self.hwnd);
+    }
+
+    /// 从完整声明二级视图返回关于摘要。
+    fn hide_about_license_view(&mut self) {
+        if self.active_page != Page::About || !self.about_license_open {
+            return;
+        }
+        self.about_license_open = false;
+        self.apply_page_visibility(Some(Page::About));
+        self.focus_active_page();
+        win::redraw_all_now(self.hwnd);
+    }
+
     /// 关于页固定 HTTPS 链接白名单：仅编译期常量，不接受外部输入；只由真实点击进入。
     fn open_about_link(&mut self, id: u16) {
         let (url, label) = match id {
             model::IDC_ABOUT_REPO_LINK => (about::PROJECT_REPO_URL, t("about.label.repo")),
             model::IDC_ABOUT_AUTHOR_LINK => (about::AUTHOR_GITHUB_URL, t("about.label.author")),
-            model::IDC_ABOUT_WINFSP_RS_LINK => (about::WINFSP_RS_URL, t("about.label.rs")),
             _ => return,
         };
         let operation = to_wide("open");
@@ -897,14 +926,14 @@ impl AppState {
         } else {
             self.layout.list.w
         };
-        // 默认中文列宽保持既有视觉；其他语言使用更长的英文式表头/容量文案，重新分配固定列宽。
-        let (drive_w, mode_w, owner_w, capacity_w, spare) = if i18n::is_default_locale() {
+        // 中文与英文采用不同初始列宽；窗口变窄时先压缩「容量」「方式」列，保证远程名称仍可读，
+        // 最小客户区宽度下也不会出现横向滚动条；窗口变宽时剩余宽度全部分配给远程名称列。
+        let (drive_w, mut mode_w, owner_w, mut capacity_w) = if i18n::is_default_locale() {
             (
                 scale(60, dpi),
                 scale(170, dpi),
                 scale(104, dpi),
                 scale(260, dpi),
-                scale(24, dpi),
             )
         } else {
             (
@@ -912,11 +941,29 @@ impl AppState {
                 scale(150, dpi),
                 scale(120, dpi),
                 scale(290, dpi),
-                scale(4, dpi),
             )
         };
-        let remote_w =
-            (avail - drive_w - mode_w - owner_w - capacity_w - spare).max(scale(120, dpi));
+        let spare = scale(8, dpi);
+        let min_remote = scale(104, dpi);
+        let mut need = min_remote - (avail - drive_w - mode_w - owner_w - capacity_w - spare);
+        if need > 0 {
+            let floor_capacity = scale(170, dpi);
+            let cut = need.min((capacity_w - floor_capacity).max(0));
+            capacity_w -= cut;
+            need -= cut;
+        }
+        if need > 0 {
+            let floor_mode = scale(120, dpi);
+            let cut = need.min((mode_w - floor_mode).max(0));
+            mode_w -= cut;
+            need -= cut;
+        }
+        let remote_w = if need > 0 {
+            // 窗口被系统强制压到低于最小尺寸的极端情况：至少保留可读的最小远程名称列。
+            (avail - drive_w - mode_w - owner_w - capacity_w - spare).max(scale(72, dpi))
+        } else {
+            avail - drive_w - mode_w - owner_w - capacity_w - spare
+        };
         let widths = [drive_w, mode_w, owner_w, capacity_w, remote_w];
         if self.columns_ready {
             win::resize_list_columns(list, widths);
@@ -926,20 +973,116 @@ impl AppState {
         }
     }
 
-    /// 更新状态区文字与颜色。text 内用 LF 分行，显示时转换为 CRLF。
+    /// 更新底部一行全局状态（后台/跨页消息）。原始全文保留给「查看详情」。
     pub fn set_status(&mut self, level: StatusLevel, text: &str) {
         self.status_level = level;
-        let display = to_edit_text(text);
-        win::set_text(self.controls.status_edit, &display);
-        // SAFETY: 仅操作本线程创建的只读状态编辑框；选中开头使长文本回到顶部。
+        self.global_status_text = text.to_owned();
+        win::set_text(self.controls.status_edit, &compact_status_text(text));
+        // SAFETY: 仅操作本线程创建的只读单行状态框；选中开头使长文本回到起点。
         unsafe {
             SendMessageW(self.controls.status_edit, EM_SETSEL, 0, 0);
             InvalidateRect(self.controls.status_edit, std::ptr::null(), 1);
         }
+        self.sync_details_button();
     }
 
-    fn status_color(&self) -> u32 {
-        match self.status_level {
+    /// 写入某页卡片底部的内联状态；原始全文保留给「查看详情」。
+    fn set_page_status(&mut self, page: Page, level: StatusLevel, text: &str) {
+        let compact = compact_status_text(text);
+        match page {
+            Page::Home => {
+                self.home_status_level = level;
+                self.home_status_text = text.to_owned();
+                win::set_text(self.controls.home_status, &compact);
+            }
+            Page::Mount => {
+                self.mount_status_level = level;
+                self.mount_status_text = text.to_owned();
+                win::set_text(self.controls.mount_status, &compact);
+            }
+            Page::Settings => {
+                self.settings_status_level = level;
+                self.settings_status_text = text.to_owned();
+                win::set_text(self.controls.settings_status, &compact);
+            }
+            Page::About => {
+                self.set_status(level, text);
+                return;
+            }
+        }
+        self.sync_details_button();
+    }
+
+    fn set_target_status(&mut self, target: StatusTarget, level: StatusLevel, text: &str) {
+        match target {
+            StatusTarget::Global => self.set_status(level, text),
+            StatusTarget::Home => self.set_page_status(Page::Home, level, text),
+            StatusTarget::Mount => self.set_page_status(Page::Mount, level, text),
+            StatusTarget::Settings => self.set_settings_status(level, text),
+        }
+    }
+
+    fn set_home_status(&mut self, level: StatusLevel, text: &str) {
+        self.set_page_status(Page::Home, level, text);
+    }
+
+    fn set_mount_status(&mut self, level: StatusLevel, text: &str) {
+        self.set_page_status(Page::Mount, level, text);
+    }
+
+    /// 设置页反馈：停留在设置页时写入卡片底部；从托盘等其它页面触发时退回底部全局状态。
+    fn set_settings_status(&mut self, level: StatusLevel, text: &str) {
+        if self.active_page == Page::Settings {
+            self.set_page_status(Page::Settings, level, text);
+        } else {
+            self.set_status(level, text);
+        }
+    }
+
+    fn set_active_status(&mut self, level: StatusLevel, text: &str) {
+        let target = match self.active_page {
+            Page::Home => StatusTarget::Home,
+            Page::Mount => StatusTarget::Mount,
+            Page::Settings => StatusTarget::Settings,
+            Page::About => StatusTarget::Global,
+        };
+        self.set_target_status(target, level, text);
+    }
+
+    /// 当前上下文中需要「查看详情」的长文本：优先当前页内联状态，其次底部全局状态。
+    fn current_detail_text(&self) -> Option<String> {
+        let inline = match self.active_page {
+            Page::Home => Some(self.home_status_text.as_str()),
+            Page::Mount => Some(self.mount_status_text.as_str()),
+            Page::Settings => Some(self.settings_status_text.as_str()),
+            Page::About => None,
+        };
+        if let Some(text) = inline {
+            if status_needs_details(text) {
+                return Some(text.to_owned());
+            }
+        }
+        if status_needs_details(&self.global_status_text) {
+            Some(self.global_status_text.clone())
+        } else {
+            None
+        }
+    }
+
+    /// 仅当当前上下文存在长文本时显示底部「查看详情」。
+    fn sync_details_button(&self) {
+        let show = self.current_detail_text().is_some();
+        win::show_control(self.controls.details_btn, show);
+        if show {
+            // SAFETY: 仅请求重绘 owner-draw 文字按钮，不改变其它状态。
+            unsafe {
+                InvalidateRect(self.controls.details_btn, std::ptr::null(), 1);
+            }
+        }
+    }
+
+    fn level_color(level: StatusLevel) -> u32 {
+        match level {
             StatusLevel::Normal => theme::TEXT_BODY,
             StatusLevel::Info => theme::INK_DARK,
             StatusLevel::Success => theme::SUCCESS,
@@ -948,23 +1091,20 @@ impl AppState {
         }
     }
 
-    /// 处理静态/只读控件颜色：卡片内标签以瓷白为底、卡片外框架以霜雾蓝为底；
-    /// 状态区按级别使用墨蓝/青绿/暖橙/警示红，不使用与主题冲突的系统灰底。
+    fn status_color(&self) -> u32 {
+        Self::level_color(self.status_level)
+    }
+
+    /// 处理静态/只读控件颜色：卡片内标签以瓷白为底，卡片外（品牌、页标题、底部全局状态）以霜雾蓝为底；
+    /// 页面内联状态使用所在卡片白底，并按级别着色。
     pub fn on_ctl_color(&self, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let hdc = wparam as HDC;
         let control = lparam as HWND;
         let c = self.controls;
-        // status_edit 无边框且与主背景同色；其余卡片外控件（品牌、页头、底部许可/状态标签）也使用主背景。
         let outer = control.is_null()
             || control == c.status_edit
             || control == c.caption
-            || control == c.page_title
-            || control == c.page_subtitle
-            || control == c.label_status
-            || control == c.license_copyright
-            || control == c.license_url
-            || control == c.license_note
-            || control == c.license_third_party;
+            || control == c.page_title;
         let (brush, background) = if outer {
             (theme::app_background_brush(), theme::APP_BG)
         } else {
@@ -975,33 +1115,38 @@ impl AppState {
         }
         let color = if control == c.status_edit {
             self.status_color()
+        } else if control == c.home_status {
+            Self::level_color(self.home_status_level)
+        } else if control == c.mount_status {
+            Self::level_color(self.mount_status_level)
+        } else if control == c.settings_status {
+            Self::level_color(self.settings_status_level)
         } else if control == c.license_url
             || control == c.about_repo_link
             || control == c.about_author_link
-            || control == c.about_rs_link
         {
             theme::LINK_BLUE
-        } else if control == c.caption {
-            theme::INK_DARK
+        } else if control == c.caption
+            || control == c.about_app_name
+            || control == c.label_close_section
+            || control == c.settings_group_general
+            || control == c.settings_group_startup
+            || control == c.settings_group_advanced
+        {
+            if control == c.caption {
+                theme::INK_DARK
+            } else {
+                theme::INK_DARK
+            }
         } else if control == c.page_title {
             theme::TEXT_NAVY
-        } else if control == c.label_close_section {
-            theme::INK_DARK
-        } else if control == c.page_subtitle
+        } else if control == c.about_tagline
             || control == c.license_note
             || control == c.license_third_party
-            || control == c.hint_url
-            || control == c.hint_drive_mode
-            || control == c.hint_name
-            || control == c.hint_connect
-            || control == c.hint_drive
-            || control == c.hint_preferences
-            || control == c.hint_cache
             || control == c.mount_summary
-            || control == c.label_status
         {
             theme::MUTED
-        } else if control == c.status_edit || win::is_enabled(control) {
+        } else if win::is_enabled(control) {
             theme::TEXT_BODY
         } else {
             theme::MUTED_LIGHT
@@ -1032,7 +1177,7 @@ impl AppState {
             }
             Err(error) => {
                 let update = messages::format_init_failure(&error);
-                self.set_status(update.level, &update.text);
+                self.set_active_status(update.level, &update.text);
                 self.flush_startup_notice(update.level, &update.text);
                 None
             }
@@ -1040,7 +1185,7 @@ impl AppState {
     }
 
     /// 提交一项后台任务：记录在途状态、禁用相关控件、启动工作线程。
-    fn submit_job<F>(&mut self, service: Arc<WinWebDavService>, work: F)
+    fn submit_job<F>(&mut self, service: Arc<WinWebDavService>, work: F, status_target: StatusTarget)
     where
         F: FnOnce(Arc<WinWebDavService>) -> JobResult + Send + 'static,
     {
@@ -1053,6 +1198,7 @@ impl AppState {
         self.pending = Some(PendingJob {
             request_id,
             restore_focus,
+            status_target,
         });
         self.update_control_states();
         let hwnd_addr = self.hwnd as usize;
@@ -1061,7 +1207,8 @@ impl AppState {
         if let Err(error) = jobs::spawn_job(hwnd_addr, alive, queue, request_id, service, work) {
             self.pending = None;
             self.update_control_states();
-            self.set_status(
+            self.set_target_status(
+                status_target,
                 StatusLevel::Error,
                 &tf("app.error.spawn_thread", &[("error", &error.to_string())]),
             );
@@ -1099,8 +1246,8 @@ impl AppState {
         win::enable(c.open_explorer, !busy && can_open);
         win::enable(c.list, !busy);
         win::enable(c.profile_combo, !busy);
-        win::enable(c.new_profile, !busy);
-        win::enable(c.delete_profile, !busy && has_profile);
+        win::enable(c.manage_profiles, !busy);
+        let _ = has_profile;
         win::enable(c.name_edit, !busy);
         win::enable(c.url_edit, !busy);
         win::enable(c.drive_combo, !busy);
@@ -1335,7 +1482,7 @@ impl AppState {
                 "app.status.mode_save_failed",
                 &[("error", &error.to_string()), ("label", label)],
             );
-            self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+            self.show_settings_and_balloon(StatusLevel::Warning, &text, true);
             return;
         }
         self.settings = candidate;
@@ -1358,7 +1505,7 @@ impl AppState {
         } else {
             StatusLevel::Info
         };
-        self.set_status(level, &text);
+        self.set_settings_status(level, &text);
     }
 
     /// 刷新设置页显示的当前软件数据目录。
@@ -1398,12 +1545,7 @@ impl AppState {
             Ok(()) => {
                 self.settings = candidate;
                 self.startup_notice = None;
-                let key = if desired {
-                    "app.status.auto_connect_enabled"
-                } else {
-                    "app.status.auto_connect_disabled"
-                };
-                self.set_status(StatusLevel::Info, t(key));
+                // 成功由复选框状态本身体现，不再写状态消息。
             }
             Err(error) => {
                 self.settings.auto_connect = previous;
@@ -1412,7 +1554,7 @@ impl AppState {
                     "app.status.auto_connect_failed",
                     &[("error", &error.to_string())],
                 );
-                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+                self.show_settings_and_balloon(StatusLevel::Warning, &text, true);
             }
         }
     }
@@ -1437,12 +1579,7 @@ impl AppState {
             Ok(()) => {
                 self.settings = candidate;
                 self.startup_notice = None;
-                let key = if desired {
-                    "app.status.silent_start_enabled"
-                } else {
-                    "app.status.silent_start_disabled"
-                };
-                self.set_status(StatusLevel::Info, t(key));
+                // 成功由复选框状态本身体现，不再写状态消息。
             }
             Err(error) => {
                 self.settings.silent_start = previous;
@@ -1451,7 +1588,7 @@ impl AppState {
                     "app.status.silent_start_failed",
                     &[("error", &error.to_string())],
                 );
-                self.show_status_and_balloon(StatusLevel::Warning, &text, true);
+                self.show_settings_and_balloon(StatusLevel::Warning, &text, true);
             }
         }
     }
@@ -1460,14 +1597,14 @@ impl AppState {
     /// 仅在没有任何在途任务与本应用托管挂载时调用，避免旧服务析构误卸载正在使用的盘符。
     fn apply_data_dir_target(&mut self, target: &Path) {
         if self.pending.is_some() {
-            self.set_status(StatusLevel::Warning, t("app.status.cache_busy"));
+            self.set_settings_status(StatusLevel::Warning, t("app.status.cache_busy"));
             return;
         }
         if self.exit.is_exiting() {
             return;
         }
         if self.drives.iter().any(|drive| drive.managed) {
-            self.show_status_and_balloon(StatusLevel::Warning, t("app.status.cache_busy"), true);
+            self.show_settings_and_balloon(StatusLevel::Warning, t("app.status.cache_busy"), true);
             return;
         }
         // 切换是显式设置修改：先尽力把当前内存设置保存到旧目录，再让核心复制到新目录。
@@ -1477,7 +1614,7 @@ impl AppState {
             Err(error) => {
                 let detail = sanitize_inline(&i18n::core_error_text(&error));
                 let text = tf("app.status.cache_switch_failed", &[("error", &detail)]);
-                self.show_status_and_balloon(StatusLevel::Error, &text, true);
+                self.show_settings_and_balloon(StatusLevel::Error, &text, true);
                 return;
             }
         };
@@ -1525,7 +1662,7 @@ impl AppState {
                 self.startup_notice = Some(confirmation);
             }
             if self.pending.is_some() {
-                self.set_status(StatusLevel::Info, t("app.status.refreshing"));
+                self.set_settings_status(StatusLevel::Info, t("app.status.refreshing"));
             }
         }
     }
@@ -1549,8 +1686,14 @@ impl AppState {
         let Some(service) = self.acquire_service() else {
             return;
         };
-        self.set_status(StatusLevel::Info, t("app.status.refreshing"));
-        self.submit_job(service, |service| jobs::refresh(service.as_ref()));
+        // 挂载页手动刷新显示在列表下方；设置在切换数据目录后触发时显示在设置页；启动刷新走底部全局状态。
+        let target = match self.active_page {
+            Page::Mount => StatusTarget::Mount,
+            Page::Settings => StatusTarget::Settings,
+            _ => StatusTarget::Global,
+        };
+        self.set_target_status(target, StatusLevel::Info, t("app.status.refreshing"));
+        self.submit_job(service, |service| jobs::refresh(service.as_ref()), target);
     }
 
     fn begin_new_profile(&mut self) {
@@ -1566,7 +1709,7 @@ impl AppState {
             return;
         }
         let Some(profile) = self.selected_profile().cloned() else {
-            self.set_status(StatusLevel::Warning, t("app.status.delete_no_profile"));
+            self.set_home_status(StatusLevel::Warning, t("app.status.delete_no_profile"));
             return;
         };
         let Some(service) = self.acquire_service() else {
@@ -1583,10 +1726,12 @@ impl AppState {
             return;
         }
         let id = profile.id.clone();
-        self.set_status(StatusLevel::Info, t("app.status.deleting"));
-        self.submit_job(service, move |service| {
-            jobs::delete_profile(service.as_ref(), id)
-        });
+        self.set_home_status(StatusLevel::Info, t("app.status.deleting"));
+        self.submit_job(
+            service,
+            move |service| jobs::delete_profile(service.as_ref(), id),
+            StatusTarget::Home,
+        );
     }
 
     fn begin_connect(&mut self) {
@@ -1604,7 +1749,7 @@ impl AppState {
             HttpRisk::NeedsConfirm => {
                 let prompt = t("app.confirm.http.text");
                 if !win::confirm_yes_no(self.hwnd, t("app.confirm.http.caption"), prompt, true) {
-                    self.set_status(StatusLevel::Warning, t("app.status.http_cancelled"));
+                    self.set_home_status(StatusLevel::Warning, t("app.status.http_cancelled"));
                     return;
                 }
                 true
@@ -1640,16 +1785,18 @@ impl AppState {
             mode: self.current_mount_mode(),
         };
         let selected_mode = jobs::core_mount_mode(request.mode);
-        self.set_status(
+        self.set_home_status(
             StatusLevel::Info,
             &tf(
                 "app.status.connecting",
                 &[("mode", i18n::mount_mode_name(selected_mode))],
             ),
         );
-        self.submit_job(service, move |service| {
-            jobs::connect(service.as_ref(), request)
-        });
+        self.submit_job(
+            service,
+            move |service| jobs::connect(service.as_ref(), request),
+            StatusTarget::Home,
+        );
     }
 
     fn begin_save_profile(&mut self) {
@@ -1692,10 +1839,12 @@ impl AppState {
             password,
             selected_had_saved_password,
         };
-        self.set_status(StatusLevel::Info, t("app.status.saving_profile"));
-        self.submit_job(service, move |service| {
-            jobs::save_profile(service.as_ref(), request)
-        });
+        self.set_home_status(StatusLevel::Info, t("app.status.saving_profile"));
+        self.submit_job(
+            service,
+            move |service| jobs::save_profile(service.as_ref(), request),
+            StatusTarget::Home,
+        );
     }
 
     fn begin_disconnect(&mut self) {
@@ -1703,7 +1852,7 @@ impl AppState {
             return;
         }
         let Some(index) = self.selected_drive_index() else {
-            self.set_status(
+            self.set_mount_status(
                 StatusLevel::Warning,
                 t("app.status.disconnect_no_selection"),
             );
@@ -1713,28 +1862,30 @@ impl AppState {
             return;
         };
         if !drive.managed {
-            self.set_status(StatusLevel::Warning, t("app.status.disconnect_external"));
+            self.set_mount_status(StatusLevel::Warning, t("app.status.disconnect_external"));
             return;
         }
         let Some(service) = self.acquire_service() else {
             return;
         };
         let letter = drive.drive;
-        self.set_status(
+        self.set_mount_status(
             StatusLevel::Info,
             &tf(
                 "app.status.disconnecting",
                 &[("drive", &letter.to_string())],
             ),
         );
-        self.submit_job(service, move |service| {
-            jobs::unmount(service.as_ref(), letter)
-        });
+        self.submit_job(
+            service,
+            move |service| jobs::unmount(service.as_ref(), letter),
+            StatusTarget::Mount,
+        );
     }
 
     fn begin_open_explorer(&mut self) {
         let Some(index) = self.selected_drive_index() else {
-            self.set_status(StatusLevel::Warning, t("app.status.open_no_selection"));
+            self.set_mount_status(StatusLevel::Warning, t("app.status.open_no_selection"));
             return;
         };
         let Some(drive) = self.drives.get(index).cloned() else {
@@ -1748,7 +1899,7 @@ impl AppState {
         // WebClient 映射必须仍是远程驱动器；外部只读项也仅在真实存在时打开，不改变任何挂载。
         let winfsp_owned = drive.mode == MountMode::WinFsp && drive.managed;
         if !winfsp_owned && drive_type != DRIVE_TYPE_REMOTE {
-            self.set_status(
+            self.set_mount_status(
                 StatusLevel::Error,
                 &tf(
                     "app.status.open_not_available",
@@ -1774,7 +1925,7 @@ impl AppState {
         };
         let code = result as isize;
         if code > 32 {
-            self.set_status(
+            self.set_mount_status(
                 StatusLevel::Normal,
                 &tf(
                     "app.status.opened_in_explorer",
@@ -1782,7 +1933,7 @@ impl AppState {
                 ),
             );
         } else {
-            self.set_status(
+            self.set_mount_status(
                 StatusLevel::Error,
                 &tf(
                     "app.status.explorer_failed",
@@ -1874,8 +2025,28 @@ impl AppState {
             return;
         }
         if let Some(page) = Page::from_nav_id(id) {
-            // 四页导航始终可切换；不中断在途任务，全局状态区保留原消息。
+            // 导航（含左下角「关于与许可」）始终可切换；不中断在途任务，页面内联/全局状态各自保留。
             self.switch_page(page);
+            return;
+        }
+        if id == model::IDC_MANAGE_PROFILES {
+            if self.pending.is_none() && !self.exit.is_exiting() {
+                self.pending_profile_menu = true;
+            }
+            return;
+        }
+        if id == model::IDC_ABOUT_LICENSE_BTN {
+            self.show_about_license_view();
+            return;
+        }
+        if id == model::IDC_ABOUT_LICENSE_BACK {
+            self.hide_about_license_view();
+            return;
+        }
+        if id == model::IDC_DETAILS_BTN {
+            if self.current_detail_text().is_some() {
+                self.pending_show_details = true;
+            }
             return;
         }
         if id == model::IDC_RADIO_CLOSE_ASK
@@ -1885,10 +2056,7 @@ impl AppState {
             self.on_close_action_selected(id);
             return;
         }
-        if id == model::IDC_ABOUT_REPO_LINK
-            || id == model::IDC_ABOUT_AUTHOR_LINK
-            || id == model::IDC_ABOUT_WINFSP_RS_LINK
-        {
+        if id == model::IDC_ABOUT_REPO_LINK || id == model::IDC_ABOUT_AUTHOR_LINK {
             // 仅真实 STN_CLICKED(0)；固定 HTTPS 白名单，自动化探针不发送点击。
             self.open_about_link(id);
             return;
@@ -1919,18 +2087,14 @@ impl AppState {
             model::IDC_REFRESH => self.begin_refresh(),
             model::IDC_CONNECT => self.begin_connect(),
             model::IDC_SAVE_PROFILE => self.begin_save_profile(),
-            model::IDC_NEW_PROFILE => self.begin_new_profile(),
-            model::IDC_DELETE_PROFILE => self.begin_delete_profile(),
             model::IDC_DISCONNECT => self.begin_disconnect(),
             model::IDC_OPEN_EXPLORER => self.begin_open_explorer(),
             model::IDC_CACHE_BROWSE if !self.drives.iter().any(|drive| drive.managed) => {
                 self.pending_pick_cache = true;
             }
             model::IDC_CACHE_RESET if !self.drives.iter().any(|drive| drive.managed) => {
-                if let Some(resolved) = self.storage.as_ref() {
-                    let target = resolved.default_dir.clone();
-                    self.apply_data_dir_target(&target);
-                }
+                // 恢复默认同样先弹出说明与确认，再由消息循环调用 apply_data_dir_target。
+                self.pending_reset_cache = true;
             }
             // 复选框点击只改变掩码状态，无需额外处理。
             _ => {}
@@ -1956,9 +2120,11 @@ impl AppState {
             if expected != Some(message.request_id) {
                 continue;
             }
-            let restore = self
-                .pending
-                .take()
+            let pending = self.pending.take();
+            if let Some(pending) = &pending {
+                self.job_target = pending.status_target;
+            }
+            let restore = pending
                 .map(|pending| pending.restore_focus)
                 .unwrap_or(std::ptr::null_mut());
             self.handle_job_result(message.result);
@@ -1991,7 +2157,7 @@ impl AppState {
             JobResult::AutoRemount { report } => self.apply_auto_remount_result(*report),
             JobResult::InternalFailure => {
                 let update = messages::format_internal_failure();
-                self.set_status(update.level, &update.text);
+                self.set_target_status(self.job_target, update.level, &update.text);
             }
         }
     }
@@ -2021,7 +2187,7 @@ impl AppState {
             update.level
         };
         let combined = format!("{}\n{winfsp_text}", update.text);
-        self.set_status(level, &combined);
+        self.set_target_status(self.job_target, level, &combined);
         self.flush_startup_notice(level, &combined);
     }
 
@@ -2030,7 +2196,7 @@ impl AppState {
             Ok(success) => success,
             Err(error) => {
                 let update = messages::format_connect_failure(&error);
-                self.set_status(update.level, &update.text);
+                self.set_target_status(self.job_target, update.level, &update.text);
                 return;
             }
         };
@@ -2101,14 +2267,15 @@ impl AppState {
                 mode: success.actual_mode,
             },
         );
-        self.set_status_with_record_warning(&update, record_warning);
+        self.set_status_with_record_warning(self.job_target, &update, record_warning);
     }
 
     fn apply_save_result(&mut self, save: CoreResult<Box<SaveSuccess>>) {
         let success = match save {
             Ok(success) => success,
             Err(error) => {
-                self.set_status(
+                self.set_target_status(
+                    self.job_target,
                     StatusLevel::Error,
                     &tf(
                         "app.status.save_profile_failed",
@@ -2152,7 +2319,7 @@ impl AppState {
             &success.profile.id,
             &success.persistence,
         ));
-        self.set_status_with_record_warning(&update, record_warning);
+        self.set_status_with_record_warning(self.job_target, &update, record_warning);
     }
 
     fn apply_delete_result(
@@ -2184,7 +2351,7 @@ impl AppState {
                 } else {
                     self.rebuild_profile_combo();
                 }
-                self.set_status_with_record_warning(&update, record_warning);
+                self.set_status_with_record_warning(self.job_target, &update, record_warning);
             }
             Err(error) => {
                 if let Ok(fresh) = profiles {
@@ -2192,7 +2359,7 @@ impl AppState {
                     self.rebuild_profile_combo();
                 }
                 let update = messages::format_delete_failure(&error);
-                self.set_status(update.level, &update.text);
+                self.set_target_status(self.job_target, update.level, &update.text);
             }
         }
     }
@@ -2213,7 +2380,7 @@ impl AppState {
         if let Ok(fresh) = &drives {
             self.apply_drives(fresh.clone(), None);
         }
-        self.set_status_with_record_warning(&update, record_warning);
+        self.set_status_with_record_warning(self.job_target, &update, record_warning);
     }
 
     /// 应用后台 shutdown 结果（ADR-0003 §9.4）：
@@ -2302,25 +2469,29 @@ impl AppState {
         match outcome {
             AutostartToggleOutcome::Enabled => {
                 self.autostart_state = AutostartState::Enabled;
-                self.set_status(StatusLevel::Success, t("app.autostart.enabled"));
+                if self.active_page != Page::Settings {
+                    self.set_status(StatusLevel::Success, t("app.autostart.enabled"));
+                }
             }
             AutostartToggleOutcome::Disabled => {
                 self.autostart_state = AutostartState::Disabled;
-                self.set_status(StatusLevel::Info, t("app.autostart.disabled"));
+                if self.active_page != Page::Settings {
+                    self.set_status(StatusLevel::Info, t("app.autostart.disabled"));
+                }
             }
             AutostartToggleOutcome::EnableFailed(error) => {
                 let text = tf(
                     "app.autostart.enable_failed",
                     &[("error", &error.to_string())],
                 );
-                self.show_status_and_balloon(StatusLevel::Error, &text, true);
+                self.show_settings_and_balloon(StatusLevel::Error, &text, true);
             }
             AutostartToggleOutcome::DisableFailed(error) => {
                 let text = tf(
                     "app.autostart.disable_failed",
                     &[("error", &error.to_string())],
                 );
-                self.show_status_and_balloon(StatusLevel::Error, &text, true);
+                self.show_settings_and_balloon(StatusLevel::Error, &text, true);
             }
         }
     }
@@ -2337,9 +2508,11 @@ impl AppState {
             };
             let entries = self.settings.auto_remount.clone();
             self.set_status(StatusLevel::Info, t("app.status.auto_remount_starting"));
-            self.submit_job(service, move |service| {
-                jobs::auto_remount(service.as_ref(), entries)
-            });
+            self.submit_job(
+                service,
+                move |service| jobs::auto_remount(service.as_ref(), entries),
+                StatusTarget::Global,
+            );
         } else {
             self.begin_refresh();
         }
@@ -2394,7 +2567,12 @@ impl AppState {
     }
 
     /// 状态区显示基础结果；记录落盘失败时追加警告并提升级别，不覆盖/谎报挂载成功。
-    fn set_status_with_record_warning(&mut self, base: &StatusUpdate, warning: Option<String>) {
+    fn set_status_with_record_warning(
+        &mut self,
+        target: StatusTarget,
+        base: &StatusUpdate,
+        warning: Option<String>,
+    ) {
         if let Some(warning) = warning {
             let level = if base.level == StatusLevel::Error {
                 StatusLevel::Error
@@ -2402,9 +2580,9 @@ impl AppState {
                 StatusLevel::Warning
             };
             let text = format!("{}\n{}", base.text, warning);
-            self.set_status(level, &text);
+            self.set_target_status(target, level, &text);
         } else {
-            self.set_status(base.level, &base.text);
+            self.set_target_status(target, base.level, &base.text);
         }
     }
 
@@ -2485,18 +2663,32 @@ impl AppState {
         let Some(notice) = self.startup_notice.take() else {
             return;
         };
+        // 启动/迁移/损坏配置等后台通知与本次结果显示的底部一行全局状态中（单行折叠，完整文本
+        // 通过「查看详情」阅读）；页面内联状态仍只保留本次操作结果。
         let combined_level = if level == StatusLevel::Error {
             StatusLevel::Error
         } else {
             StatusLevel::Warning
         };
-        let combined = format!("{notice}\n{text}");
+        let combined = format!("{notice} {text}");
         self.set_status(combined_level, &combined);
     }
 
     /// 设置状态区并按需发送非阻塞托盘气泡；绝不调用 MessageBox 阻塞 UI。
     fn show_status_and_balloon(&mut self, level: StatusLevel, text: &str, balloon: bool) {
         self.set_status(level, text);
+        if balloon {
+            let owned = text.to_owned();
+            let warning = matches!(level, StatusLevel::Warning | StatusLevel::Error);
+            let _ = self
+                .tray
+                .show_balloon(t("app.balloon.settings_title"), &owned, warning);
+        }
+    }
+
+    /// 设置页失败提示：停留在设置页时写入卡片底部，同时按需发托盘气泡。
+    fn show_settings_and_balloon(&mut self, level: StatusLevel, text: &str, balloon: bool) {
+        self.set_settings_status(level, text);
         if balloon {
             let owned = text.to_owned();
             let warning = matches!(level, StatusLevel::Warning | StatusLevel::Error);
@@ -2628,9 +2820,30 @@ impl AppState {
             self.pending_show_window = false;
             self.pending_tray_menu = false;
             self.pending_pick_cache = false;
+            self.pending_reset_cache = false;
+            self.pending_profile_menu = false;
+            self.pending_show_details = false;
             self.pending_close_request = false;
             self.pending_exit_trigger = None;
             return None;
+        }
+        if self.pending_show_details {
+            self.pending_show_details = false;
+            if let Some(text) = self.current_detail_text() {
+                return Some(UiAction::ShowDetails { text });
+            }
+        }
+        if self.pending_profile_menu {
+            self.pending_profile_menu = false;
+            if self.pending.is_none() && !self.exit.is_exiting() {
+                return Some(UiAction::ShowProfileMenu {
+                    can_delete: self.selected_profile_id.is_some(),
+                });
+            }
+        }
+        if self.pending_reset_cache {
+            self.pending_reset_cache = false;
+            return Some(UiAction::ResetCacheDirectory);
         }
         if self.pending_pick_cache {
             self.pending_pick_cache = false;
@@ -2709,15 +2922,12 @@ impl AppState {
             win::apply_font_to(
                 &[
                     c.caption,
-                    c.page_title,
-                    c.nav_home,
-                    c.nav_mount,
-                    c.nav_settings,
-                    c.nav_about,
                     c.group_drives,
                     c.group_settings,
-                    c.group_preferences,
-                    c.about_card,
+                    c.settings_group_general,
+                    c.settings_group_startup,
+                    c.settings_group_advanced,
+                    c.about_app_name,
                 ],
                 new_heading,
             );
@@ -2729,11 +2939,21 @@ impl AppState {
             }
             self.heading_font = new_heading as HGDIOBJ;
         }
+        let new_page_title = win::create_page_title_font(new_dpi);
+        if !new_page_title.is_null() {
+            win::apply_font_to(&[self.controls.page_title], new_page_title);
+            if !self.page_title_font.is_null() {
+                // SAFETY: 旧页标题字体由本状态创建，切换后释放。
+                unsafe {
+                    DeleteObject(self.page_title_font);
+                }
+            }
+            self.page_title_font = new_page_title as HGDIOBJ;
+        }
         self.dpi = new_dpi;
-        self.layout = Layout::new(new_dpi);
-        self.apply_layout();
         let rect = unsafe { *suggested };
         // SAFETY: hwnd 为当前主窗口；按系统建议矩形移动，不改变 Z 序与激活状态。
+        // 系统建议矩形已按新 DPI 缩放；SetWindowPos 会同步触发 WM_SIZE，由 on_size_changed 重新生成自适应布局。
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -2744,6 +2964,34 @@ impl AppState {
                 rect.bottom - rect.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
+        }
+        // 不假设 WM_SIZE 一定先于此处到达：按当前实际客户区再校准一次（布局相等时是空操作）。
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: hwnd 有效；GetClientRect 只读客户区尺寸。
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut client);
+        }
+        self.on_size_changed(client.right - client.left, client.bottom - client.top);
+        // SAFETY: list 为当前主窗口的 ListView；列宽已由 apply_layout 重算，此处请求重绘。
+        unsafe {
+            InvalidateRect(self.controls.list, std::ptr::null(), 1);
+        }
+    }
+
+    /// WM_SIZE：窗口被拖动缩放或最大化后，按新的客户区像素尺寸重新计算并应用自适应布局。
+    pub fn on_size_changed(&mut self, width: i32, height: i32) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let new_layout = Layout::for_client(self.dpi, width, height);
+        if new_layout == self.layout {
+            return;
+        }
+        self.layout = new_layout;
+        self.apply_layout();
+        // 列表列宽随可用宽度重算；其余控件由 MoveWindow 触发重绘，不在此强制整窗同步重绘以避免拖动卡顿。
+        // SAFETY: list 为当前主窗口的 ListView；仅请求重绘。
+        unsafe {
             InvalidateRect(self.controls.list, std::ptr::null(), 1);
         }
     }
@@ -2768,6 +3016,13 @@ impl AppState {
             }
             self.heading_font = std::ptr::null_mut();
         }
+        if !self.page_title_font.is_null() {
+            // SAFETY: 子控件此时已销毁，页标题字体由本状态独占，可安全释放。
+            unsafe {
+                DeleteObject(self.page_title_font);
+            }
+            self.page_title_font = std::ptr::null_mut();
+        }
         // SAFETY: 通知消息循环在主窗口销毁后退出。
         unsafe {
             PostQuitMessage(0);
@@ -2785,6 +3040,23 @@ fn show_main_window_now(hwnd: HWND) {
         let iconic = IsIconic(hwnd) != 0;
         ShowWindow(hwnd, if iconic { SW_RESTORE } else { SW_SHOW });
         let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            // 系统前台锁可能拒绝隐藏常驻进程的 SetForegroundWindow（例如二次启动的调用方本身没有前台权限）。
+            // 临时附加到当前前台窗口的输入队列后再前置；无论成功与否都立即解除附加，不持有其它线程状态。
+            let foreground = GetForegroundWindow();
+            let fg_thread = if foreground.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+            };
+            let current = GetCurrentThreadId();
+            let attached = fg_thread != 0 && fg_thread != current && AttachThreadInput(current, fg_thread, 1) != 0;
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            if attached {
+                let _ = AttachThreadInput(current, fg_thread, 0);
+            }
+        }
     }
 }
 
@@ -2844,7 +3116,11 @@ unsafe fn request_safe_exit(state_ptr: *mut AppState, trigger: ExitTrigger) -> b
         return false;
     };
     state.set_status(StatusLevel::Info, t("app.status.securely_exiting"));
-    state.submit_job(service, |service| jobs::shutdown(service.as_ref()));
+    state.submit_job(
+        service,
+        |service| jobs::shutdown(service.as_ref()),
+        StatusTarget::Global,
+    );
     if state.pending.is_none() {
         // spawn_job 失败：submit_job 已显示错误并回滚 pending；取消退出状态，不清理任何记录。
         state.exit.abort();
@@ -2901,9 +3177,53 @@ pub fn pump_ui_actions(state_ptr: *mut AppState) -> bool {
             UiAction::PickCacheDirectory => {
                 let owner = unsafe { (*state_ptr).hwnd };
                 if let Some(path) = win::pick_folder(owner, t("win.cache.dialog_title")) {
-                    let state = unsafe { &mut *state_ptr };
-                    state.apply_data_dir_target(&path);
+                    let path_text = path.display().to_string();
+                    let prompt = tf("app.confirm.cache_change.text", &[("path", &path_text)]);
+                    if win::confirm_yes_no(
+                        owner,
+                        t("app.confirm.cache_change.caption"),
+                        &prompt,
+                        false,
+                    ) {
+                        let state = unsafe { &mut *state_ptr };
+                        state.apply_data_dir_target(&path);
+                    }
                 }
+            }
+            UiAction::ResetCacheDirectory => {
+                let owner = unsafe { (*state_ptr).hwnd };
+                let target = unsafe { (*state_ptr).storage.as_ref().map(|r| r.default_dir.clone()) };
+                if let Some(path) = target {
+                    let path_text = path.display().to_string();
+                    let prompt = tf("app.confirm.cache_change.text", &[("path", &path_text)]);
+                    if win::confirm_yes_no(
+                        owner,
+                        t("app.confirm.cache_change.caption"),
+                        &prompt,
+                        false,
+                    ) {
+                        let state = unsafe { &mut *state_ptr };
+                        state.apply_data_dir_target(&path);
+                    }
+                }
+            }
+            UiAction::ShowProfileMenu { can_delete } => {
+                let (owner, anchor) = unsafe {
+                    let state = &*state_ptr;
+                    (state.hwnd, state.controls.manage_profiles)
+                };
+                // TrackPopupMenu 为模态调用，必须在 AppState 借用之外执行。
+                let command = win::show_profile_menu(owner, anchor, can_delete);
+                let state = unsafe { &mut *state_ptr };
+                match command {
+                    model::IDM_PROFILE_NEW => state.begin_new_profile(),
+                    model::IDM_PROFILE_DELETE => state.begin_delete_profile(),
+                    _ => {}
+                }
+            }
+            UiAction::ShowDetails { text } => {
+                let owner = unsafe { (*state_ptr).hwnd };
+                win::show_details(owner, t("win.details"), &text);
             }
             UiAction::MinimizeToTray => {
                 let _ = unsafe { minimize_to_tray_now(state_ptr) };
@@ -2981,6 +3301,16 @@ pub fn pump_ui_actions(state_ptr: *mut AppState) -> bool {
             }
         }
     }
+}
+
+/// 单行状态框显示文本：把换行折叠为空格并压缩空白，保留原始全文供「查看详情」。
+fn compact_status_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 超过一行可舒适显示的阈值（按字符数）或含换行时，提供「查看详情」。
+fn status_needs_details(text: &str) -> bool {
+    text.contains('\n') || text.chars().count() > 52
 }
 
 /// 启动时对 Run 值的失败/不匹配给出可选的非阻塞说明；缺失或精确匹配不提示。
@@ -3062,6 +3392,11 @@ pub unsafe extern "system" fn wnd_proc(
 unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    // 在状态指针安装前后都可能收到：只依赖 hwnd 与最小客户区 DIP 常量，确保最小尺寸限制始终生效。
+    if msg == WM_GETMINMAXINFO {
+        win::enforce_min_track_size(hwnd, lparam);
+        return 0;
     }
     if msg == WM_NOTIFY && LIST_UPDATING.with(|flag| flag.get()) {
         return 0;
@@ -3146,6 +3481,20 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
         }
         WM_DESTROY => {
             state.on_destroy();
+            0
+        }
+        WM_GETMINMAXINFO => {
+            // 状态指针已安装时也走同一处理（在 WM_NCCREATE 之后的早期分支已覆盖创建阶段）。
+            win::enforce_min_track_size(hwnd, lparam);
+            0
+        }
+        WM_SIZE => {
+            // 最小化时 lParam 为 0；只处理正常/最大化尺寸变化。
+            if wparam != SIZE_MINIMIZED as usize {
+                let width = (lparam as usize & 0xFFFF) as i32;
+                let height = ((lparam as usize >> 16) & 0xFFFF) as i32;
+                state.on_size_changed(width, height);
+            }
             0
         }
         WM_DPICHANGED => {

@@ -31,7 +31,7 @@ DEFAULT_EXE = base.DEFAULT_EXE
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "WinWebDAV"
 CHECK_ID = 1017
-CHECK_LABEL = "登录 Windows 后自动启动（最小化到托盘）"
+CHECK_LABEL = "登录 Windows 后自动启动"
 BM_GETCHECK = 0x00F0
 BST_CHECKED = 1
 GWL_STYLE = -16
@@ -80,8 +80,14 @@ def launch(exe, appdata, args):
     env = dict(os.environ)
     if appdata is None:
         env.pop("APPDATA", None)
+        env.pop("WINWEBDAV_DATA_DIR", None)
     else:
         env["APPDATA"] = str(appdata)
+        # 隔离数据目录，避免读写真实安装目录 data/ 或真实 %APPDATA%；也不生成 storage.json 定位文件。
+        env["WINWEBDAV_DATA_DIR"] = str(Path(appdata) / "WinWebDAV")
+        # 当前产品默认静默启动（silent_start 缺省 true）。需要正常显示窗口的场景预置基线设置；
+        # 各场景自行写入的 ui.json（损坏/夹具/自动重挂）已存在时不会被覆盖。
+        base.seed_visible_settings(appdata)
     return subprocess.Popen([str(exe), *args], env=env, cwd=str(ROOT))
 
 
@@ -205,9 +211,9 @@ def scenario_normal_checkbox_readonly(exe, registry_before):
             check(info["checked"] == expected, f"checkbox should reflect exact current Run value (state={state})")
         evidence = {"checkbox": {k: info[k] for k in ("text", "visible", "enabled", "tabstop", "auto_checkbox", "checked", "style")}, "real_run_observed": state, "status": status}
         check(read_run_value_readonly() == registry_before, "normal startup/refresh must not write real HKCU Run")
-        check(not (Path(appdata) / "WinWebDAV" / "ui.json").exists(), "normal read-only startup must not create ui.json")
-        check(base.list_appdata_files(appdata) == [], f"normal startup wrote unexpected APPDATA files: {base.list_appdata_files(appdata)}")
-        evidence["appdata_files_before_exit"] = []
+        check(base.seeded_ui_unchanged(appdata), "normal read-only startup must not modify the seeded ui.json")
+        check(base.list_appdata_files(appdata) == ["WinWebDAV/ui.json"], f"normal startup wrote unexpected files: {base.list_appdata_files(appdata)}")
+        evidence["appdata_files_before_exit"] = ["WinWebDAV/ui.json"]
         # 收尾：默认 ask 对话框直接关闭，不写 ui.json/Run。
         base.user32.PostMessageW(main, base.WM_CLOSE, 0, 0)
         dialog = base.wait_dialog(proc.pid, proc)
@@ -218,7 +224,7 @@ def scenario_normal_checkbox_readonly(exe, registry_before):
         check(rc == 0, f"normal cleanup exit expected 0 got {rc}")
         evidence["exit_code"] = rc
         evidence["appdata_files_after_exit"] = base.list_appdata_files(appdata)
-        check(evidence["appdata_files_after_exit"] == [], "normal exit without auto records must not write ui.json")
+        check(evidence["appdata_files_after_exit"] == ["WinWebDAV/ui.json"] and base.seeded_ui_unchanged(appdata), "normal exit without auto records must not modify ui.json")
         check(read_run_value_readonly() == registry_before, "normal UI close must not write real HKCU Run")
         return evidence
     finally:
@@ -242,7 +248,7 @@ def scenario_minimized_hidden_restore(exe, registry_before):
         check(int(base.user32.GetForegroundWindow() or 0) != main, "hidden-start main window must not be activated to foreground")
         check(message_loop_responsive(main), "hidden start message loop not responsive")
         check(not base.visible_dialogs(proc.pid), "hidden start must not show blocking dialogs")
-        check(base.list_appdata_files(appdata) == [], f"hidden start without records wrote unexpected files: {base.list_appdata_files(appdata)}")
+        check(base.list_appdata_files(appdata) == ["WinWebDAV/ui.json"] and base.seeded_ui_unchanged(appdata), f"hidden start without records wrote unexpected files: {base.list_appdata_files(appdata)}")
         check("自动重挂" not in status, "empty records should not start 5C")
         evidence = {"hidden": True, "ws_visible": False, "tray_icon_present": True, "responsive": True, "status": status}
         # 双击托盘回调恢复（定向投递到主窗口的托盘回调消息）。
@@ -263,7 +269,7 @@ def scenario_minimized_hidden_restore(exe, registry_before):
         rc = base.menu_choose_exit(proc, main)
         check(rc == 0, f"tray menu exit after minimized start expected 0 got {rc}")
         check(base.wait_until(lambda: not base.tray_present(main), 3.0), "tray icon not removed after hidden-start exit")
-        check(base.list_appdata_files(appdata) == [], "hidden-start clean exit without records must not write ui.json")
+        check(base.list_appdata_files(appdata) == ["WinWebDAV/ui.json"] and base.seeded_ui_unchanged(appdata), "hidden-start clean exit without records must not modify ui.json")
         check(read_run_value_readonly() == registry_before, "--minimized-to-tray must not write real HKCU Run")
         evidence["tray_exit_code"] = rc
         return evidence
@@ -278,6 +284,9 @@ def scenario_normal_start_no_5c_then_exit_clears(exe, registry_before):
         "schema_version": 1,
         "close_action": "ask",
         "default_mount_mode": "webclient",
+        "language": "zh-CN",
+        "auto_connect": False,
+        "silent_start": False,
         "auto_remount": [
             {"profile_id": ID_OK_BUT_NOT_LISTED, "mode": "webclient"},
             {"profile_id": ID_WINFSP, "mode": "winfsp"},
@@ -323,6 +332,10 @@ def scenario_minimized_5c_qualification_winfsp_retained(exe, registry_before):
         "schema_version": 1,
         "close_action": "ask",
         "default_mount_mode": "winfsp",
+        "language": "zh-CN",
+        # 当前产品仅在 auto_connect=true 时启动 5C 自动重挂；silent_start 显式写入夹具保持 hidden 启动。
+        "auto_connect": True,
+        "silent_start": True,
         "auto_remount": [
             {"profile_id": ID_WINFSP, "mode": "winfsp"},
             {"profile_id": ID_MISSING, "mode": "webclient"},
@@ -367,13 +380,13 @@ def scenario_minimized_5c_qualification_winfsp_retained(exe, registry_before):
         check((Path(appdata) / "WinWebDAV" / "config.json").read_bytes() == config_bytes, "5C must not modify config.json")
         evidence = {"status": status, "remaining_auto_remount": saved["auto_remount"], "hidden_alive": True, "tray_icon_present": True, "no_blocking_dialog": True, "mounts_json_created": False, "config_unchanged": True}
 
-        # 托盘菜单退出：clean exit 清空剩余记录（即使它在本次自动阶段失败保留），退出 0。
+        # 托盘菜单退出：auto_connect=true 时 clean exit 保留剩余重挂记录供下次启动使用，退出 0。
         rc = base.menu_choose_exit(proc, main)
         check(rc == 0, f"tray exit after failed auto phase expected 0 got {rc}")
         check(base.wait_until(lambda: not base.tray_present(main), 3.0), "tray icon not removed after tray exit with auto records")
         final_settings, _ = read_ui(appdata)
-        check(final_settings["auto_remount"] == [], f"clean explicit tray exit must clear remaining auto record: {final_settings}")
-        check(final_settings["close_action"] == "ask" and final_settings["default_mount_mode"] == "winfsp", "tray exit cleanup must preserve close_action/default_mount_mode")
+        check(final_settings["auto_remount"] == [{"profile_id": ID_WINFSP, "mode": "winfsp"}], f"auto_connect=true must retain remaining auto record on clean exit: {final_settings}")
+        check(final_settings["close_action"] == "ask" and final_settings["default_mount_mode"] == "winfsp" and final_settings["auto_connect"] is True, "tray exit cleanup must preserve close_action/default_mount_mode/auto_connect")
         temp_files = [p.name for p in (Path(appdata) / "WinWebDAV").iterdir() if p.name.startswith(".ui.json.tmp")]
         check(temp_files == [], f"temporary ui.json files left behind: {temp_files}")
         check(read_run_value_readonly() == registry_before, "5C/exit must not write real HKCU Run")
@@ -414,6 +427,9 @@ def scenario_session_end_preserves_records(exe, registry_before):
         "schema_version": 1,
         "close_action": "ask",
         "default_mount_mode": "winfsp",
+        "language": "zh-CN",
+        "auto_connect": False,
+        "silent_start": False,
         "auto_remount": [
             {"profile_id": ID_OK_BUT_NOT_LISTED, "mode": "webclient"},
             {"profile_id": ID_WINFSP, "mode": "winfsp"},
