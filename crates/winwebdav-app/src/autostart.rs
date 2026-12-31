@@ -53,8 +53,8 @@ impl LaunchMode {
         }
     }
 
-    /// 结合 ui.json.silent_start 得到最终启动方式：手动启动在开启静默时与托盘参数等效；
-    /// 显式 --minimized-to-tray（开机自启）不受开关影响始终静默，显式 false 才显示主窗口。
+    /// 结合 ui.json.silent_start（默认关闭）得到最终启动方式：手动启动仅在开启静默时与托盘参数等效；
+    /// 显式 --minimized-to-tray（开机自启）不受开关影响始终静默，关闭时手动启动显示主窗口。
     pub fn with_silent_setting(self, silent_start: bool) -> Self {
         match (self, silent_start) {
             (Self::Normal, true) => Self::MinimizedToTray,
@@ -558,12 +558,12 @@ mod tests {
 
     #[test]
     fn silent_setting_hides_manual_launch_but_never_makes_boot_flag_visible() {
-        // 默认（开启）：手动启动等同 --minimized-to-tray，直接常驻托盘。
+        // 显式开启：手动启动等同 --minimized-to-tray，直接常驻托盘。
         assert_eq!(
             LaunchMode::Normal.with_silent_setting(true),
             LaunchMode::MinimizedToTray
         );
-        // 显式关闭：手动启动仍显示主窗口。
+        // 默认关闭：手动启动显示主窗口。
         assert_eq!(
             LaunchMode::Normal.with_silent_setting(false),
             LaunchMode::Normal

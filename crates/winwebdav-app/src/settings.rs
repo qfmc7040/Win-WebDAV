@@ -113,7 +113,7 @@ pub struct UiSettings {
     pub language: String,
     /// 启动（含开机自启与手动打开）后是否自动重连上次成功的配置；默认关闭。
     pub auto_connect: bool,
-    /// 静默启动：开机自启或手动启动时直接常驻托盘，不显示主窗口；旧文件缺失该字段时默认开启。
+    /// 静默启动：开机自启或手动启动时直接常驻托盘，不显示主窗口；默认关闭，旧文件缺失该字段时按关闭处理。
     pub silent_start: bool,
     pub auto_remount: Vec<AutoRemountEntry>,
 }
@@ -125,7 +125,7 @@ impl Default for UiSettings {
             default_mount_mode: MountModeSetting::WinFsp,
             language: i18n::DEFAULT_LOCALE.to_owned(),
             auto_connect: false,
-            silent_start: true,
+            silent_start: false,
             auto_remount: Vec::new(),
         }
     }
@@ -548,9 +548,9 @@ impl UiSettings {
             Some(_) => return Err(SettingsError::InvalidAutoConnect),
         };
 
-        // 静默启动为新增字段：旧版 ui.json 缺失时按新默认开启，显式 false 才恢复手动启动显示主窗口。
+        // 静默启动默认关闭：旧版 ui.json 缺失该字段时手动启动显示主窗口，仅显式 true 才静默常驻托盘。
         let silent_start = match last_member(&object, "silent_start") {
-            None => true,
+            None => false,
             Some(JsonValue::Bool(value)) => *value,
             Some(_) => return Err(SettingsError::InvalidSilentStart),
         };
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(settings.close_action, CloseAction::Ask);
         assert_eq!(settings.default_mount_mode, MountModeSetting::WinFsp);
         assert_eq!(settings.language, "zh-CN");
-        assert!(settings.silent_start, "silent startup is the default");
+        assert!(!settings.silent_start, "silent startup is off by default");
         assert!(settings.auto_remount.is_empty());
         assert_eq!(CloseAction::default(), CloseAction::Ask);
         assert_eq!(MountModeSetting::default(), MountModeSetting::WinFsp);
@@ -926,7 +926,7 @@ mod tests {
         assert_eq!(parsed.language, "en-US");
         assert!(
             !parsed.silent_start,
-            "explicit false must restore a visible launch"
+            "explicit false keeps the default visible launch"
         );
         assert_eq!(parsed.auto_remount.len(), 2);
         assert_eq!(parsed.auto_remount[0].profile_id, "p_0123456789abcdef");
@@ -1035,7 +1035,7 @@ mod tests {
         let empty = UiSettings::default().to_json();
         assert_eq!(
             empty,
-            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"language\": \"zh-CN\",\n  \"auto_connect\": false,\n  \"silent_start\": true,\n  \"auto_remount\": []\n}\n"
+            "{\n  \"schema_version\": 1,\n  \"close_action\": \"ask\",\n  \"default_mount_mode\": \"winfsp\",\n  \"language\": \"zh-CN\",\n  \"auto_connect\": false,\n  \"silent_start\": false,\n  \"auto_remount\": []\n}\n"
         );
         let lowered = text.to_lowercase();
         for forbidden in [
@@ -1586,14 +1586,14 @@ mod tests {
     }
 
     #[test]
-    fn silent_start_defaults_on_for_old_files_and_roundtrips_true_false() {
+    fn silent_start_defaults_off_for_old_files_and_roundtrips_true_false() {
         let defaults = UiSettings::default();
-        assert!(defaults.silent_start, "silent startup is on by default");
-        // 旧版 ui.json 没有 silent_start 字段（甚至可能没有 auto_connect）：升级后按新默认静默启动。
+        assert!(!defaults.silent_start, "silent startup is off by default");
+        // 旧版 ui.json 没有 silent_start 字段（甚至可能没有 auto_connect）：升级后保持手动启动显示主窗口。
         let legacy = UiSettings::from_json(r#"{"schema_version":1,"close_action":"ask"}"#).unwrap();
-        assert!(legacy.silent_start);
+        assert!(!legacy.silent_start);
         let minimal = UiSettings::from_json(r#"{"schema_version":1}"#).unwrap();
-        assert!(minimal.silent_start);
+        assert!(!minimal.silent_start);
         assert_eq!(minimal, defaults);
         for expected in [true, false] {
             let settings = UiSettings {

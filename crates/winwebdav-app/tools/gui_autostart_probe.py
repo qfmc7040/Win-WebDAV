@@ -85,8 +85,8 @@ def launch(exe, appdata, args):
         env["APPDATA"] = str(appdata)
         # 隔离数据目录，避免读写真实安装目录 data/ 或真实 %APPDATA%；也不生成 storage.json 定位文件。
         env["WINWEBDAV_DATA_DIR"] = str(Path(appdata) / "WinWebDAV")
-        # 当前产品默认静默启动（silent_start 缺省 true）。需要正常显示窗口的场景预置基线设置；
-        # 各场景自行写入的 ui.json（损坏/夹具/自动重挂）已存在时不会被覆盖。
+        # 当前产品默认关闭静默启动（silent_start 缺省 false），手动启动显示主窗口。
+        # 仍为需要显示窗口的场景预置显式基线设置；各场景自行写入的 ui.json（损坏/夹具/自动重挂）已存在时不会被覆盖。
         base.seed_visible_settings(appdata)
     return subprocess.Popen([str(exe), *args], env=env, cwd=str(ROOT))
 
@@ -333,7 +333,7 @@ def scenario_minimized_5c_qualification_winfsp_retained(exe, registry_before):
         "close_action": "ask",
         "default_mount_mode": "winfsp",
         "language": "zh-CN",
-        # 当前产品仅在 auto_connect=true 时启动 5C 自动重挂；silent_start 显式写入夹具保持 hidden 启动。
+        # 当前产品仅在 auto_connect=true 时启动 5C 自动重挂；这里显式开启 silent_start 以验证隐藏启动下的重挂。
         "auto_connect": True,
         "silent_start": True,
         "auto_remount": [

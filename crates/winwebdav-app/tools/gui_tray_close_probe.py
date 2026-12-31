@@ -189,8 +189,8 @@ def stop_process(proc):
                 pass
 
 
-# 当前产品默认静默启动（silent_start 缺省 true）。探针需要正常显示窗口的场景，
-# 在隔离数据目录中预置一份「静默启动关闭」的 ui.json；只测关闭/托盘行为的场景不依赖其业务字段。
+# 当前产品默认关闭静默启动（silent_start 缺省 false），手动启动显示主窗口。
+# 探针仍在隔离数据目录中预置一份显式「静默启动关闭」的 ui.json，保证窗口显示场景稳定且不依赖缺省值。
 VISIBLE_SETTINGS = {
     "schema_version": 1,
     "close_action": "ask",
@@ -223,7 +223,7 @@ def seeded_ui_unchanged(appdata):
 
 
 def restore_from_tray(main):
-    """通过托盘左键回调恢复主窗口（静默/隐藏启动或降级到默认 silent_start=true 时使用）。"""
+    """通过托盘左键回调恢复主窗口（静默启动、隐藏启动或窗口尚未显示时使用）。"""
     user32.PostMessageW(main, WM_APP_TRAY, TRAY_U_ID, NIN_SELECT)
 
 
@@ -762,7 +762,7 @@ def scenario_corrupt_settings_fallback(exe):
         main = find_main(proc)
         final_status = wait_refresh_settled(main)
         check("ui.json 无效" in final_status, f"startup did not surface non-blocking invalid-settings notice: {final_status[:260]!r}")
-        # 损坏文件回退默认值，其中 silent_start 缺省 true（隐藏常驻托盘）；先通过真实托盘回调显示主窗口再验证关闭行为。
+        # 损坏文件回退全部默认值，其中 silent_start 缺省 false（手动启动显示主窗口）；若窗口尚未显示则通过真实托盘回调恢复。
         if not visible(main):
             restore_from_tray(main)
             check(wait_until(lambda: visible(main) and enabled(main), 2.5), "corrupt-settings fallback window did not restore from tray")
@@ -793,8 +793,8 @@ def scenario_corrupt_settings_fallback(exe):
         check(wait_until(lambda: not visible(main) and proc.poll() is None, 2.5), "remembered minimize after corrupt fallback failed")
         check(wait_until(lambda: ui_path.read_bytes() != corrupt, 2.0), "explicit remember did not replace corrupt ui.json")
         saved, _ = read_settings(appdata)
-        # 损坏文件整份回退默认值：silent_start 缺省 true（静默启动）一并写回修复后的合法文件。
-        assert_schema(saved, "minimize_to_tray", silent_start=True)
+        # 损坏文件整份回退默认值：silent_start 缺省 false（静默启动关闭）一并写回修复后的合法文件。
+        assert_schema(saved, "minimize_to_tray", silent_start=False)
         check(saved["default_mount_mode"] == "winfsp", "invalid file values must not leak into repaired file")
         check(list_appdata_files(appdata) == ["WinWebDAV/ui.json"], f"temporary files left behind: {list_appdata_files(appdata)}")
         evidence["repaired_after_explicit_remember"] = saved
@@ -811,7 +811,7 @@ def scenario_unavailable_appdata(exe):
         main = find_main(proc)
         final_status = wait_refresh_settled(main)
         check("APPDATA 不可用" in final_status and "关闭时每次询问" in final_status, f"missing APPDATA notice missing: {final_status[:300]!r}")
-        # APPDATA 缺失时设置无法加载/持久化，使用内存默认值（silent_start=true）；通过托盘回调显示主窗口后再继续验证。
+        # APPDATA 缺失时设置无法加载/持久化，使用内存默认值（silent_start=false，手动启动显示主窗口）；若窗口尚未显示则通过托盘回调恢复。
         if not visible(main):
             restore_from_tray(main)
             check(wait_until(lambda: visible(main) and enabled(main), 2.5), "missing-APPDATA window did not restore from tray")

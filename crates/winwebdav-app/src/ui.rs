@@ -140,8 +140,8 @@ pub fn run_gui() -> Result<(), String> {
         Some(resolved) => UiStore::with_data_dir(&resolved.data_dir),
         None => UiStore::from_env(),
     };
-    // 静默启动：显式 --minimized-to-tray（开机自启）始终静默；手动启动（无该参数）在
-    // ui.json.silent_start=true 时同样直接常驻托盘。设置缺省为 true，显式 false 才显示主窗口。
+    // 静默启动：显式 --minimized-to-tray（开机自启）始终静默；手动启动（无该参数）仅在
+    // ui.json.silent_start=true 时同样直接常驻托盘。该设置默认关闭，手动启动默认显示主窗口。
     let effective_launch_mode = launch_mode.with_silent_setting(loaded.settings.silent_start);
     // 隐藏启动创建窗口时附带 WS_EX_NOACTIVATE，并在整个隐藏常驻期间保留该样式：
     // 不抢夺前台/不激活、不显示任务栏按钮。只有真正要显示主窗口时（普通启动/托盘失败回退/
