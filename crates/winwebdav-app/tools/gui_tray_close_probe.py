@@ -1188,6 +1188,115 @@ def scenario_adaptive_resize_and_min_track(exe):
         force_rmtree(appdata)
 
 
+def scenario_z_order_cards_below_controls(exe):
+    """回归：四页卡片背景必须处于同级 Z 序底部，所有可见控件不得被卡片遮挡。"""
+    appdata = fresh_appdata("z-order")
+    proc = launch(exe, appdata)
+    try:
+        main = find_main(proc)
+        wait_refresh_settled(main)
+        check(proc.poll() is None and visible(main), "z-order fixture window not ready")
+
+        u = user32
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.GetDlgCtrlID.argtypes = [wintypes.HWND]
+        u.GetDlgCtrlID.restype = ctypes.c_int
+        u.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        u.GetWindow.restype = wintypes.HWND
+        u.MapWindowPoints.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.POINTER(wintypes.POINT), wintypes.UINT]
+        u.MapWindowPoints.restype = ctypes.c_int
+        u.ChildWindowFromPointEx.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+        u.ChildWindowFromPointEx.restype = wintypes.HWND
+
+        card_ids = (1102, 1103, 1224, 1236)  # 已挂载 / 连接 / 偏好 / 关于四张页面卡片
+        gw_child, gw_hwndnext = 5, 2
+
+        def cid(hwnd):
+            return int(u.GetDlgCtrlID(hwnd))
+
+        def z_order():
+            out = []
+            hwnd = u.GetWindow(main, gw_child)
+            while hwnd:
+                out.append(int(hwnd))
+                hwnd = u.GetWindow(hwnd, gw_hwndnext)
+            return out
+
+        def rect_of(hwnd):
+            rc = wintypes.RECT()
+            u.GetWindowRect(hwnd, ctypes.byref(rc))
+            return rc
+
+        chain = z_order()
+        check(len(chain) >= len(card_ids), "unexpected direct child count {0}".format(len(chain)))
+        bottom = [cid(h) for h in chain[-len(card_ids):]]
+        check(set(bottom) == set(card_ids), "bottom four Z-order siblings must be page cards {0}, got {1}".format(sorted(card_ids), bottom))
+        cards = {cid(h) for h in chain if cid(h) in card_ids}
+        check(cards == set(card_ids), "missing page card windows: {0}".format(sorted(cards)))
+
+        def check_page(page_name, expected_card, required_ids):
+            chain_now = z_order()
+            visible_controls = {}
+            for hwnd in chain_now:
+                ident = cid(hwnd)
+                if ident in card_ids or not visible(hwnd):
+                    continue
+                rc = rect_of(hwnd)
+                if rc.right <= rc.left or rc.bottom <= rc.top:
+                    continue
+                visible_controls[hwnd] = ident
+                cx = (rc.left + rc.right) // 2
+                cy = (rc.top + rc.bottom) // 2
+                # 1) 按同级 Z 序从顶到底找第一个覆盖中心的可见兄弟：必须就是该控件自身。
+                top = None
+                for sibling in chain_now:
+                    if not visible(sibling):
+                        continue
+                    sr = rect_of(sibling)
+                    if sr.left <= cx < sr.right and sr.top <= cy < sr.bottom:
+                        top = sibling
+                        break
+                check(top == hwnd, "{0}: control {1} center is covered by higher sibling id={2}; z-order={3}".format(
+                    page_name, ident, cid(top) if top else None,
+                    [cid(x) for x in chain_now if visible(x)][:12]))
+                # 2) 再做进程内命中测试（不受前台/遮挡窗口影响）：父窗口的 ChildWindowFromPointEx 必须返回该控件自身。
+                pt = wintypes.POINT(cx, cy)
+                u.MapWindowPoints(0, main, ctypes.byref(pt), 1)
+                hit = int(u.ChildWindowFromPointEx(main, pt, 1) or 0)  # CWP_SKIPINVISIBLE
+                check(hit == hwnd, "{0}: control {1} is not hit-testable at its center; hit id={2} class={3}".format(
+                    page_name, ident, cid(hit) if hit else None, class_name(hit) if hit else None))
+            card_hwnd = int(u.GetDlgItem(main, expected_card) or 0)
+            check(card_hwnd != 0 and visible(card_hwnd), "{0}: expected page card {1} not visible".format(page_name, expected_card))
+            visible_ids = sorted(visible_controls.values())
+            for required in required_ids:
+                check(required in visible_ids, "{0}: expected control {1} not visible; visible={2}".format(page_name, required, visible_ids))
+            return len(visible_controls)
+
+        pages = {}
+        pages["home"] = check_page("home", 1103, (1009, 1014, 1016, 1238))
+        u.SendMessageW(int(u.GetDlgItem(main, 1202) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1001) or 0)), 2.0), "Mount page not visible for z-order check")
+        pages["mount"] = check_page("mount", 1102, (1001, 1002, 1003, 1004, 1242))
+        u.SendMessageW(int(u.GetDlgItem(main, 1203) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1226) or 0)), 2.0), "Settings page not visible for z-order check")
+        pages["settings"] = check_page("settings", 1224, (1226, 1018, 1017, 1230, 1237, 1232, 1233, 1234, 1243))
+        u.SendMessageW(int(u.GetDlgItem(main, 1204) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1117) or 0)), 2.0), "About page not visible for z-order check")
+        pages["about"] = check_page("about", 1236, (1117, 1118, 1119, 1120, 1239))
+        u.SendMessageW(int(u.GetDlgItem(main, 1239) or 0), BM_CLICK, 0, 0)
+        check(wait_until(lambda: visible(int(u.GetDlgItem(main, 1223) or 0)), 2.0), "license secondary view not visible for z-order check")
+        pages["license"] = check_page("license", 1236, (1223, 1240))
+        return {
+            "cards": sorted(card_ids),
+            "z_order_bottom_four": bottom,
+            "visible_controls_checked": pages,
+            "hit_test": "topmost visible sibling at every control center is the control itself; ChildWindowFromPointEx resolves to the control",
+        }
+    finally:
+        stop_process(proc)
+        force_rmtree(appdata)
+
+
 SCENARIOS = [
     ("default_ask_cancel_minimize_direct_taskbar_created", scenario_default_ask_cancel_minimize_direct),
     ("keyboard_cancel_paths", scenario_keyboard_cancel_paths),
@@ -1199,6 +1308,7 @@ SCENARIOS = [
     ("unavailable_appdata_fallback", scenario_unavailable_appdata),
     ("readonly_settings_file_fallback", scenario_readonly_settings_file),
     ("adaptive_resize_and_min_track", scenario_adaptive_resize_and_min_track),
+    ("z_order_cards_below_controls", scenario_z_order_cards_below_controls),
 ]
 
 
