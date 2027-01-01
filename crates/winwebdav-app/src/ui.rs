@@ -169,7 +169,7 @@ pub fn run_gui() -> Result<(), String> {
     let desired_ch = scale(DEFAULT_CLIENT_HEIGHT, initial_dpi);
     let min_cw = scale(MIN_CLIENT_WIDTH, initial_dpi);
     let min_ch = scale(MIN_CLIENT_HEIGHT, initial_dpi);
-    // 初次打开期望 1000×760 DIP；若当前工作区放不下，则先按可用空间收缩客户区（不低于最小客户区），
+    // 初次打开期望 900×680 DIP（与最小客户区一致）；即使当前工作区更小也保持该客户区，
     // 之后用户仍可自由拉伸/最大化。非客户区尺寸由带 DPI 的整窗换算得到。
     let (desired_win_w, desired_win_h) = win::window_size_for_client(
         WINDOW_STYLE,

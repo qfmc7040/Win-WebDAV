@@ -1,13 +1,13 @@
 //! 纯布局计算：原生 Win32 界面的 DIP 坐标、DPI 缩放与可缩放窗口的自适应布局。
 //!
 //! 信息架构：一级导航为「连接 / 已挂载 / 设置」；「关于与许可」位于左下角作为次要入口。
-//! 布局以 1000×760 DIP 为默认尺寸，可缩小到最小客户区 900×680 DIP；超出默认尺寸时，
+//! 默认客户区为 900×680 DIP，同时也是允许的最小客户区；超出默认尺寸时，
 //! 卡片、输入框、列表、许可全文与底部状态栏随窗口宽度/高度伸展。本模块不调用 Win32。
 
 /// 默认客户区逻辑宽度（DIP），也是初次打开的期望宽度。
-pub const DEFAULT_CLIENT_WIDTH: i32 = 1000;
+pub const DEFAULT_CLIENT_WIDTH: i32 = 900;
 /// 默认客户区逻辑高度（DIP），也是初次打开的期望高度。
-pub const DEFAULT_CLIENT_HEIGHT: i32 = 760;
+pub const DEFAULT_CLIENT_HEIGHT: i32 = 680;
 /// 允许的最小客户区逻辑宽度（DIP）：保证所有标签、输入框与缓存目录按钮完整可读。
 pub const MIN_CLIENT_WIDTH: i32 = 900;
 /// 允许的最小客户区逻辑高度（DIP）：保证设置页最后一行与关于页返回按钮完整可见。
@@ -160,7 +160,7 @@ impl Layout {
         let label_x = s(224);
         let input_x = s(336);
 
-        // 底部一行全局状态：贴底（360；在默认 760 高度位于 y=716）与右侧详情按钮对齐卡片右边缘。
+        // 底部一行全局状态：贴底（在默认 680 高度位于 y=636）与右侧详情按钮对齐卡片右边缘。
         let status_y = ch - s(44);
         let details_w = s(68);
         let details_x = card_right - details_w;
@@ -353,9 +353,12 @@ mod tests {
     }
 
     #[test]
-    fn minimum_client_is_smaller_than_default_and_clamped() {
-        assert!(MIN_CLIENT_WIDTH < DEFAULT_CLIENT_WIDTH);
-        assert!(MIN_CLIENT_HEIGHT < DEFAULT_CLIENT_HEIGHT);
+    fn default_client_is_minimum_and_smaller_inputs_are_clamped() {
+        assert_eq!((DEFAULT_CLIENT_WIDTH, DEFAULT_CLIENT_HEIGHT), (900, 680));
+        assert_eq!(
+            (DEFAULT_CLIENT_WIDTH, DEFAULT_CLIENT_HEIGHT),
+            (MIN_CLIENT_WIDTH, MIN_CLIENT_HEIGHT)
+        );
         for dpi in DPIS {
             let tiny = Layout::for_client(dpi, 10, 10);
             assert_eq!(tiny.client_w, scale(MIN_CLIENT_WIDTH, dpi));
